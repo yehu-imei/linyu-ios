@@ -80,7 +80,11 @@ enum UserCardLayout {
         }
         var assigned = Set(profile + settings + features)
         profile += profileDefaults.filter { assigned.insert($0).inserted }
-        settings += settingsDefaults.filter { assigned.insert($0).inserted }
+        settings += settingsDefaults.filter { $0 != .pluginManagement && assigned.insert($0).inserted }
+        if assigned.insert(.pluginManagement).inserted {
+            let index = settings.firstIndex(of: group).map { $0 + 1 } ?? settings.endIndex
+            settings.insert(.pluginManagement, at: index)
+        }
         settings += featureDefaults.filter { assigned.insert($0).inserted }
         return Pages(profile: profile, settings: settings, features: features)
     }

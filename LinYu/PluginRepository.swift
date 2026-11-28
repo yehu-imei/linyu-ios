@@ -515,15 +515,20 @@ enum InstalledPlugins {
     static let runtimeLogID = "runtime-log"
     private static let lock = NSLock()
 
-    static var all: [PluginManifest] {
-        PluginRepository.bundledCatalog.compactMap { installed($0.manifest.id) } + [RoomBindingPlugin.installed].compactMap { $0 }
+    static var all: [PluginManifest] { installedList() }
+
+    static func installedList(defaults: UserDefaults = .standard,
+                              bundled: [PluginListing] = PluginRepository.bundledCatalog) -> [PluginManifest] {
+        var ids = bundled.map(\.id)
+        if !ids.contains(roomBindingID) { ids.append(roomBindingID) }
+        return ids.compactMap { installed($0, defaults: defaults, bundled: bundled) }
     }
 
     static func isInstalled(_ id: String) -> Bool { installed(id) != nil }
 
     private static func installed(_ id: String, defaults: UserDefaults = .standard,
                                   bundled: [PluginListing] = PluginRepository.bundledCatalog) -> PluginManifest? {
-        if id == roomBindingID { return RoomBindingPlugin.installed(in: defaults) }
+        if id == roomBindingID { return RoomBindingPlugin.installed(in: defaults, bundled: bundled) }
         guard let bundled = bundled.first(where: { $0.id == id }) else { return nil }
         guard let stored = defaults.data(forKey: key(id)) else { return bundled.manifest }
         guard !stored.isEmpty, let manifest = try? PluginRepository.parsePackage(stored), manifest.id == id else { return nil }
@@ -533,7 +538,9 @@ enum InstalledPlugins {
     @discardableResult
     static func install(_ manifest: PluginManifest, defaults: UserDefaults = .standard,
                         bundled: [PluginListing] = PluginRepository.bundledCatalog) -> Bool {
-        if manifest.id == roomBindingID { return RoomBindingPlugin.install(manifest, defaults: defaults) }
+        if manifest.id == roomBindingID {
+            return RoomBindingPlugin.install(manifest, defaults: defaults, bundled: bundled)
+        }
         lock.lock()
         defer { lock.unlock() }
         guard bundled.contains(where: { $0.id == manifest.id }), let data = PluginRepository.manifestData(manifest) else { return false }
@@ -546,10 +553,10 @@ enum InstalledPlugins {
     @discardableResult
     static func uninstall(_ id: String, defaults: UserDefaults = .standard,
                           bundled: [PluginListing] = PluginRepository.bundledCatalog) -> Bool {
+        if id == roomBindingID { return RoomBindingPlugin.uninstall(defaults: defaults, bundled: bundled) }
         lock.lock()
         defer { lock.unlock() }
         guard installed(id, defaults: defaults, bundled: bundled) != nil else { return false }
-        if id == roomBindingID { return RoomBindingPlugin.uninstall(defaults: defaults) }
         defaults.set(Data(), forKey: key(id))
         return true
     }
@@ -570,40 +577,47 @@ enum RoomBindingPlugin {
     static var installed: PluginManifest? { installed(in: .standard) }
     static var effectiveRoom: String { effectiveRoom(in: .standard) }
 
-    static func installed(in defaults: UserDefaults) -> PluginManifest? {
+    static func installed(in defaults: UserDefaults,
+                          bundled: [PluginListing] = PluginRepository.bundledCatalog) -> PluginManifest? {
         lock.lock()
         defer { lock.unlock() }
-        if let data = defaults.data(forKey: manifestKey) {
+        if let saved = defaults.object(forKey: manifestKey) {
+            guard let data = saved as? Data, !data.isEmpty else { return nil }
             let manifest = try? PluginRepository.parsePackage(data)
             return manifest?.id == PluginRepository.roomBindingID ? manifest : nil
         }
-        guard defaults.object(forKey: manifestKey) == nil,
-              !readRoom(defaults).isEmpty,
+        if let manifest = bundled.first(where: { $0.id == PluginRepository.roomBindingID })?.manifest {
+            return manifest
+        }
+        guard !readRoom(defaults).isEmpty,
               let data = PluginRepository.manifestData(legacy) else { return nil }
         defaults.set(data, forKey: manifestKey)
         return legacy
     }
 
-    static func effectiveRoom(in defaults: UserDefaults) -> String {
+    static func effectiveRoom(in defaults: UserDefaults,
+                              bundled: [PluginListing] = PluginRepository.bundledCatalog) -> String {
         lock.lock()
         defer { lock.unlock() }
-        return installed(in: defaults) == nil ? "" : readRoom(defaults)
+        return installed(in: defaults, bundled: bundled) == nil ? "" : readRoom(defaults)
     }
 
-    static func setRoom(_ room: String, defaults: UserDefaults = .standard) {
+    static func setRoom(_ room: String, defaults: UserDefaults = .standard,
+                        bundled: [PluginListing] = PluginRepository.bundledCatalog) {
         lock.lock()
         defer { lock.unlock() }
-        guard installed(in: defaults) != nil else { return }
+        guard installed(in: defaults, bundled: bundled) != nil else { return }
         defaults.set(room.trimmingCharacters(in: .whitespacesAndNewlines), forKey: roomKey)
     }
 
     @discardableResult
-    static func install(_ manifest: PluginManifest, defaults: UserDefaults = .standard) -> Bool {
+    static func install(_ manifest: PluginManifest, defaults: UserDefaults = .standard,
+                        bundled: [PluginListing] = PluginRepository.bundledCatalog) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard manifest.id == PluginRepository.roomBindingID,
               let data = PluginRepository.manifestData(manifest) else { return false }
-        if let current = installed(in: defaults), !PluginRepository.isUpdate(current, manifest) {
+        if let current = installed(in: defaults, bundled: bundled), !PluginRepository.isUpdate(current, manifest) {
             return false
         }
         defaults.set(data, forKey: manifestKey)
@@ -611,11 +625,13 @@ enum RoomBindingPlugin {
     }
 
     @discardableResult
-    static func uninstall(defaults: UserDefaults = .standard) -> Bool {
+    static func uninstall(defaults: UserDefaults = .standard,
+                          bundled: [PluginListing] = PluginRepository.bundledCatalog) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        guard installed(in: defaults, bundled: bundled) != nil else { return false }
         defaults.removeObject(forKey: roomKey)
-        defaults.removeObject(forKey: manifestKey)
+        defaults.set(Data(), forKey: manifestKey)
         return true
     }
 

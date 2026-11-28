@@ -2,6 +2,22 @@
   "formatVersion": 1,
   "plugins": [
     {
+      "id": "room-binding",
+      "name": "绑定寝室",
+      "author": "yehu-imei",
+      "version": "1.0.0",
+      "description": "筛选当前寝室的设备",
+      "details": "从附近设备中选择寝室后，首页和桌面小组件会按该寝室筛选设备。换寝室时可以重新绑定，也可以在卡片中取消绑定。删除插件会清除绑定关系，当前订单和使用记录仍可查看。",
+      "formatVersion": 1,
+      "capabilities": [
+        "device.room-filter"
+      ],
+      "authorGithubId": 178531070,
+      "versionEpoch": 1,
+      "path": "packages/room-binding-1.0.0.zip",
+      "sha256": "a9a4062cf27ddf7e6cdf7b6e1b217cec6aede163ffbbd81e1ee75ca9aa62cf96"
+    },
+    {
       "id": "nearby-devices",
       "name": "附近设备",
       "author": "yehu-imei",

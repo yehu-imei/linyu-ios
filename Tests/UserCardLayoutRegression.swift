@@ -20,19 +20,22 @@ enum UserCardLayoutRegression {
         check(all.count == UserCardType.allCases.count && Set(all).count == all.count, "重复未知及跨页冲突恢复后每卡恰好一份")
         check(broken.profile.prefix(2) == [.account, .log] && !broken.features.contains(.log), "旧版已移到我的卡片留在原页")
         let previous = UserCardLayout.restorePages(profileSaved: "account,log,useCode", settingsSaved: "background,about,notify,trend")
-        // 旧布局里 update 在 settingsDefaults 中排在 pluginManagement 之后，
-        // 所以追加顺序是 pluginManagement → update
         check(previous.settings == [.background, .about, .featureManagement, .pluginManagement, .update] &&
               previous.features == [.notify, .trend, .keepScreenOn], "旧设置只归组开关卡片，背景保留原位置")
         let previousGroup = UserCardLayout.restorePages(profileSaved: "account,useCode,boundRoom", settingsSaved: "about,featureManagement,update",
                                                         featuresSaved: "keepScreenOn,log,trend,background,notify")
-        check(previousGroup.settings == [.about, .featureManagement, .log, .background, .update, .pluginManagement] &&
+        check(previousGroup.settings == [.about, .featureManagement, .pluginManagement, .log, .background, .update] &&
               previousGroup.features == [.keepScreenOn, .trend, .notify], "旧组内背景和日志按相对顺序移到设置")
         let previousPlacement = UserCardLayout.restorePages(profileSaved: "account,log,useCode", settingsSaved: "background,about,featureManagement,update",
                                                             featuresSaved: "log,background,notify,trend,keepScreenOn")
         check(previousPlacement.profile.prefix(3) == [.account, .log, .useCode] &&
-              previousPlacement.settings == [.background, .about, .featureManagement, .update, .pluginManagement],
+              previousPlacement.settings == [.background, .about, .featureManagement, .pluginManagement, .update],
               "迁移保留背景与日志在其他页面上的已有位置")
+        let reordered = UserCardLayout.restorePages(profileSaved: "account,useCode,boundRoom",
+                                                      settingsSaved: "pluginManagement,about,featureManagement,background,log,update",
+                                                      featuresSaved: "notify,trend,keepScreenOn")
+        check(reordered.settings.prefix(3) == [.pluginManagement, .about, .featureManagement],
+              "用户已调整插件管理位置时保留顺序")
 
         let removed = UserCardLayout.move(.trend, to: .settings, in: defaults)
         check(!removed.features.contains(.trend) && removed.settings.last == .trend, "从开关管理移出到设置")
@@ -47,6 +50,10 @@ enum UserCardLayoutRegression {
         let managed = UserCardLayout.move(.pluginManagement, to: .profile, in: defaults)
         check(managed.profile.last == .pluginManagement && !managed.settings.contains(.pluginManagement),
               "插件管理卡片可以移到我的页面")
+        check(UserCardLayout.restorePages(profileSaved: UserCardLayout.serialize(managed.profile),
+                                          settingsSaved: UserCardLayout.serialize(managed.settings),
+                                          featuresSaved: UserCardLayout.serialize(managed.features)) == managed,
+              "插件管理已移到我的页面时设置页不会再次补入")
         check(UserCardLayout.move(.pluginManagement, to: .features, in: defaults) == defaults,
               "插件管理不能移入开关管理组")
 

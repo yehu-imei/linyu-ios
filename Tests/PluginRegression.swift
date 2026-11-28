@@ -92,41 +92,55 @@ struct PluginRegression {
         try check(PluginRepository.isUpdate(manifest, numeric) && !PluginRepository.isUpdate(numeric, manifest),
                   "compares semantic plugin versions")
 
-        let suite = "linyu-plugin-regression-\(UUID())"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        RoomBindingPlugin.setRoom("ignored", defaults: defaults)
-        try check(RoomBindingPlugin.installed(in: defaults) == nil &&
-                  RoomBindingPlugin.effectiveRoom(in: defaults).isEmpty,
-                  "fresh installs have no room filter until the plugin is installed")
-        defaults.set("已有寝室", forKey: "boundRoom")
-        defaults.set("之前使用过的设备", forKey: "lastDeviceName")
-        try check(RoomBindingPlugin.installed(in: defaults)?.version == "1.0.0" &&
-                  RoomBindingPlugin.effectiveRoom(in: defaults) == "已有寝室",
-                  "migration preserves a pre-existing room binding")
-        try check(RoomBindingPlugin.install(manifest, defaults: defaults) &&
-                  !RoomBindingPlugin.install(manifest, defaults: defaults) &&
-                  RoomBindingPlugin.effectiveRoom(in: defaults) == "已有寝室",
-                  "updating keeps the binding and rejects same-version replacement")
-        let firstRoom = PluginManifest(id: manifest.id, name: manifest.name, author: manifest.author,
-                                       version: "1.0.0", description: manifest.description, versionEpoch: 1)
-        try check(PluginRepository.isUpdate(manifest, firstRoom) && !PluginRepository.isUpdate(firstRoom, manifest) &&
-                  InstalledPlugins.install(firstRoom, defaults: defaults) &&
-                  RoomBindingPlugin.installed(in: defaults) == firstRoom &&
-                  RoomBindingPlugin.effectiveRoom(in: defaults) == "已有寝室",
-                  "updates room binding preview to v1.0.0 and keeps its room")
-        try check(RoomBindingPlugin.uninstall(defaults: defaults) &&
-                  RoomBindingPlugin.installed(in: defaults) == nil &&
-                  RoomBindingPlugin.effectiveRoom(in: defaults).isEmpty &&
-                  defaults.string(forKey: "lastDeviceName") == "之前使用过的设备",
-                  "uninstall clears room settings while preserving device history")
-
         let bundledFile = URL(fileURLWithPath: "LinYu/linyu_bundled_plugins.json")
         let bundled = try PluginRepository.parseCatalog(Data(contentsOf: bundledFile))
         try check(Set(bundled.map(\.id)) == Set([
-            InstalledPlugins.nearbyID, InstalledPlugins.consumptionTrendID, InstalledPlugins.keepScreenOnID,
-            InstalledPlugins.backgroundID, InstalledPlugins.runtimeLogID
-        ]), "ships all five default plugins and keeps room binding optional")
+            InstalledPlugins.roomBindingID, InstalledPlugins.nearbyID, InstalledPlugins.consumptionTrendID,
+            InstalledPlugins.keepScreenOnID, InstalledPlugins.backgroundID, InstalledPlugins.runtimeLogID
+        ]), "ships all six default plugins")
+        let firstRoom = bundled.first { $0.id == InstalledPlugins.roomBindingID }!.manifest
+        let suite = "linyu-plugin-regression-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try check(RoomBindingPlugin.installed(in: defaults, bundled: bundled) == firstRoom &&
+                  RoomBindingPlugin.effectiveRoom(in: defaults, bundled: bundled).isEmpty &&
+                  InstalledPlugins.installedList(defaults: defaults, bundled: bundled).filter { $0.id == firstRoom.id } == [firstRoom],
+                  "fresh installs have room binding once with no selected room")
+        RoomBindingPlugin.setRoom(" 已有寝室 ", defaults: defaults, bundled: bundled)
+        defaults.set("之前使用过的设备", forKey: "lastDeviceName")
+        try check(RoomBindingPlugin.effectiveRoom(in: defaults, bundled: bundled) == "已有寝室" &&
+                  defaults.object(forKey: "roomBindingManifest") == nil,
+                  "the default plugin retains a saved room without writing a manifest")
+        try check(RoomBindingPlugin.installed(in: defaults, bundled: [])?.versionEpoch == 0 &&
+                  RoomBindingPlugin.effectiveRoom(in: defaults, bundled: []) == "已有寝室",
+                  "a saved room can still migrate if bundled metadata is missing")
+        try check(RoomBindingPlugin.install(manifest, defaults: defaults, bundled: bundled) &&
+                  !RoomBindingPlugin.install(manifest, defaults: defaults, bundled: bundled) &&
+                  RoomBindingPlugin.effectiveRoom(in: defaults, bundled: bundled) == "已有寝室",
+                  "updating keeps the binding and rejects same-version replacement")
+        try check(RoomBindingPlugin.installed(in: defaults, bundled: bundled) == manifest,
+                  "the bundled default preserves a previously installed plugin")
+        try check(PluginRepository.isUpdate(manifest, firstRoom) && !PluginRepository.isUpdate(firstRoom, manifest) &&
+                  InstalledPlugins.install(firstRoom, defaults: defaults, bundled: bundled) &&
+                  RoomBindingPlugin.installed(in: defaults, bundled: bundled) == firstRoom &&
+                  RoomBindingPlugin.effectiveRoom(in: defaults, bundled: bundled) == "已有寝室",
+                  "updates room binding preview to v1.0.0 and keeps its room")
+        try check(InstalledPlugins.uninstall(firstRoom.id, defaults: defaults, bundled: bundled) &&
+                  !InstalledPlugins.uninstall(firstRoom.id, defaults: defaults, bundled: bundled) &&
+                  RoomBindingPlugin.installed(in: defaults, bundled: bundled) == nil &&
+                  defaults.data(forKey: "roomBindingManifest")?.isEmpty == true &&
+                  defaults.string(forKey: "boundRoom") == nil &&
+                  defaults.string(forKey: "lastDeviceName") == "之前使用过的设备",
+                  "uninstall suppresses the default and clears room settings while preserving device history")
+        try check(InstalledPlugins.install(firstRoom, defaults: defaults, bundled: bundled) &&
+                  RoomBindingPlugin.installed(in: defaults, bundled: bundled) == firstRoom &&
+                  RoomBindingPlugin.effectiveRoom(in: defaults, bundled: bundled).isEmpty,
+                  "the canonical room plugin can be reinstalled without restoring the previous room")
+        defaults.set(Data("invalid".utf8), forKey: "roomBindingManifest")
+        try check(RoomBindingPlugin.installed(in: defaults, bundled: bundled) == nil &&
+                  InstalledPlugins.installedList(defaults: defaults, bundled: bundled).allSatisfy { $0.id != firstRoom.id },
+                  "invalid explicit room plugin data is not replaced by the default")
+
         let trend = bundled.first { $0.id == InstalledPlugins.consumptionTrendID }!.manifest
         try check(trend.author == "XiaoLoad" && trend.authorGithubID == 63766325,
                   "ships the author and stable GitHub account ID")
