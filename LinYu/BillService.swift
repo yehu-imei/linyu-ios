@@ -218,6 +218,12 @@ enum BillService {
         await fetch(CampusUserInfo.self, path: "/settlement/campus/userInfo", tag: "campus")?.data
     }
 
+    static func hasSignedCampusPayment() async -> Bool {
+        guard let response = await fetch(CampusUserInfo.self, path: "/settlement/campus/userInfo", tag: "campus"),
+              response.success else { return false }
+        return response.data?.signStatus == 1
+    }
+
     enum CampusBalanceUpdate: Equatable { case keep, clear, set(Double) }
 
     static func campusBalanceUpdate(_ response: APIResponse<CampusUserInfo>) -> CampusBalanceUpdate {

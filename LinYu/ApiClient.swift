@@ -212,8 +212,11 @@ struct ApiClient {
     ) async throws {
         let response = try? JSONDecoder().decode(SessionFailureResponse.self, from: data)
         let errorCode = response?.errorCode?.value
-        let outcome = errorCode.map { "，业务码 \($0)" } ?? ""
-        AppLog.shared.i("HTTP \(status) \(method) \(path) (\(elapsed)ms)\(tag.map { " [\($0)]" } ?? "")\(outcome)")
+        let isQuietWalletPoll = path == "/account/wallet" && status == 200 && response?.success == true
+        if !isQuietWalletPoll {
+            let outcome = errorCode.map { "，业务码 \($0)" } ?? ""
+            AppLog.shared.i("HTTP \(status) \(method) \(path) (\(elapsed)ms)\(tag.map { " [\($0)]" } ?? "")\(outcome)")
+        }
         let isUnauthorized = status == 401 || status == 403
         let isSuccessStatus = (200..<300).contains(status)
         if authenticated && (isUnauthorized || isSuccessStatus) {

@@ -76,6 +76,8 @@ enum PluginRepository {
         InstalledPlugins.nearbyID: "device.nearby",
         InstalledPlugins.consumptionTrendID: "bill.consumption-trend",
         InstalledPlugins.keepScreenOnID: "usage.keep-screen-on",
+        InstalledPlugins.autoDeductID: "bill.auto-deduct",
+        InstalledPlugins.bleIgnoreOccupiedID: "device.ble-ignore-occupied",
         InstalledPlugins.backgroundID: "appearance.background",
         InstalledPlugins.runtimeLogID: "diagnostics.runtime-log"
     ]
@@ -95,7 +97,8 @@ enum PluginRepository {
     /// 允许插件声明的权限（与 Android 端保持一致）
     static let knownPermissions: Set<String> = [
         "device.nearby", "device.room-filter",
-        "wallet.balance.read", "bill.list.read",
+        "wallet.balance.read", "bill.list.read", "bill.auto-deduct",
+        "device.ble-ignore-occupied",
         "usage.keep-screen-on", "appearance.background", "diagnostics.runtime-log",
         "action.open-url", "action.open-recharge",
     ]
@@ -124,6 +127,8 @@ enum PluginRepository {
         case "wallet.balance.read": return "读取钱包/一卡通余额"
         case "bill.list.read": return "读取消费账单"
         case "usage.keep-screen-on": return "用水时保持屏幕常亮"
+        case "bill.auto-deduct": return "开水前补扣上一笔账单"
+        case "device.ble-ignore-occupied": return "在蓝牙水表被占用或状态卡住时强制结束并重新开启"
         case "appearance.background": return "修改界面背景"
         case "diagnostics.runtime-log": return "读写运行日志"
         case "action.open-url": return "打开声明过的网页"
@@ -247,6 +252,41 @@ enum PluginRepository {
               let next = versionParts(available.version) else { return false }
         if available.versionEpoch != installed.versionEpoch { return available.versionEpoch > installed.versionEpoch }
         return current.lexicographicallyPrecedes(next)
+    }
+
+    static func sortCatalogUninstalledFirst(_ catalog: [PluginListing], installedIDs: Set<String>) -> [PluginListing] {
+        let uninstalled = catalog.filter { !installedIDs.contains($0.manifest.id) }
+        let installed = catalog.filter { installedIDs.contains($0.manifest.id) }
+        return uninstalled + installed
+    }
+
+    static func canSyncMetadata(_ installed: PluginManifest, _ available: PluginManifest) -> Bool {
+        guard installed.id == available.id,
+              !isUpdate(installed, available),
+              !isUpdate(available, installed),
+              installed.permissions == available.permissions else { return false }
+        return installed.name != available.name ||
+            installed.description != available.description ||
+            installed.details != available.details ||
+            installed.author != available.author ||
+            installed.authorGithubID != available.authorGithubID
+    }
+
+    static func mergeMetadata(_ installed: PluginManifest, _ available: PluginManifest) -> PluginManifest {
+        PluginManifest(
+            id: installed.id,
+            name: available.name,
+            author: available.author,
+            version: installed.version,
+            description: available.description,
+            details: available.details,
+            authorGithubID: available.authorGithubID,
+            versionEpoch: installed.versionEpoch,
+            apiVersion: installed.apiVersion,
+            minAppVersion: installed.minAppVersion,
+            permissions: installed.permissions,
+            formatVersion: installed.formatVersion
+        )
     }
 
     static func parseCatalog(_ data: Data) throws -> [PluginListing] {
@@ -511,9 +551,62 @@ enum InstalledPlugins {
     static let nearbyID = "nearby-devices"
     static let consumptionTrendID = "consumption-trend"
     static let keepScreenOnID = "keep-screen-on"
+    static let autoDeductID = "auto-deduct"
+    static let autoDeductOwnerKey = "autoDeductOwner"
+    static let autoDeductOwnersKey = "autoDeductOwnersJson"
+    static let autoDeductConfiguredKey = "autoDeductConfigured"
+    static let bleIgnoreOccupiedID = "ble-ignore-occupied"
     static let backgroundID = "background"
     static let runtimeLogID = "runtime-log"
+    /// 需要用户主动安装的插件；其余随包插件默认视为已安装
+    private static let optIn: Set<String> = [autoDeductID, bleIgnoreOccupiedID]
     private static let lock = NSLock()
+
+    private static func readAutoDeductOwners(_ defaults: UserDefaults) -> Set<String> {
+        if let text = defaults.string(forKey: autoDeductOwnersKey),
+           let data = text.data(using: .utf8),
+           let list = try? JSONDecoder().decode([String].self, from: data) {
+            return Set(list.filter { !$0.isEmpty })
+        }
+        if let legacy = defaults.string(forKey: autoDeductOwnerKey), !legacy.isEmpty {
+            return [legacy]
+        }
+        return []
+    }
+
+    static func isAutoDeductEnabled(owner: String, defaults: UserDefaults = .standard) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !owner.isEmpty else { return false }
+        return readAutoDeductOwners(defaults).contains(owner)
+    }
+
+    static func ensureInstalledAutoDeductInitialized(owner: String, defaults: UserDefaults = .standard) {
+        guard !owner.isEmpty, isInstalled(autoDeductID) else { return }
+        lock.lock()
+        let configured = defaults.bool(forKey: autoDeductConfiguredKey) ||
+            defaults.object(forKey: autoDeductOwnersKey) != nil ||
+            defaults.object(forKey: autoDeductOwnerKey) != nil
+        lock.unlock()
+        guard !configured else { return }
+        setAutoDeductEnabled(owner: owner, enabled: true, defaults: defaults)
+    }
+
+    static func setAutoDeductEnabled(owner: String, enabled: Bool, defaults: UserDefaults = .standard) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !owner.isEmpty else { return }
+        var owners = readAutoDeductOwners(defaults)
+        if enabled { owners.insert(owner) } else { owners.remove(owner) }
+        defaults.removeObject(forKey: autoDeductOwnerKey)
+        defaults.set(true, forKey: autoDeductConfiguredKey)
+        if owners.isEmpty {
+            defaults.removeObject(forKey: autoDeductOwnersKey)
+        } else if let data = try? JSONEncoder().encode(owners.sorted()),
+                  let text = String(data: data, encoding: .utf8) {
+            defaults.set(text, forKey: autoDeductOwnersKey)
+        }
+    }
 
     static var all: [PluginManifest] { installedList() }
 
@@ -530,7 +623,9 @@ enum InstalledPlugins {
                                   bundled: [PluginListing] = PluginRepository.bundledCatalog) -> PluginManifest? {
         if id == roomBindingID { return RoomBindingPlugin.installed(in: defaults, bundled: bundled) }
         guard let bundled = bundled.first(where: { $0.id == id }) else { return nil }
-        guard let stored = defaults.data(forKey: key(id)) else { return bundled.manifest }
+        guard let stored = defaults.data(forKey: key(id)) else {
+            return optIn.contains(id) ? nil : bundled.manifest
+        }
         guard !stored.isEmpty, let manifest = try? PluginRepository.parsePackage(stored), manifest.id == id else { return nil }
         return manifest
     }
@@ -551,6 +646,36 @@ enum InstalledPlugins {
     }
 
     @discardableResult
+    static func syncMetadata(_ catalog: [PluginListing], defaults: UserDefaults = .standard,
+                             bundled: [PluginListing] = PluginRepository.bundledCatalog) -> Int {
+        var updated = 0
+        for listing in catalog {
+            let available = listing.manifest
+            let changed: Bool
+            if available.id == roomBindingID {
+                changed = RoomBindingPlugin.syncMetadata(available, defaults: defaults, bundled: bundled)
+            } else {
+                lock.lock()
+                if let current = installed(available.id, defaults: defaults, bundled: bundled),
+                   PluginRepository.canSyncMetadata(current, available) {
+                    let merged = PluginRepository.mergeMetadata(current, available)
+                    if let data = PluginRepository.manifestData(merged) {
+                        defaults.set(data, forKey: key(available.id))
+                        changed = true
+                    } else {
+                        changed = false
+                    }
+                } else {
+                    changed = false
+                }
+                lock.unlock()
+            }
+            if changed { updated += 1 }
+        }
+        return updated
+    }
+
+    @discardableResult
     static func uninstall(_ id: String, defaults: UserDefaults = .standard,
                           bundled: [PluginListing] = PluginRepository.bundledCatalog) -> Bool {
         if id == roomBindingID { return RoomBindingPlugin.uninstall(defaults: defaults, bundled: bundled) }
@@ -558,6 +683,11 @@ enum InstalledPlugins {
         defer { lock.unlock() }
         guard installed(id, defaults: defaults, bundled: bundled) != nil else { return false }
         defaults.set(Data(), forKey: key(id))
+        if id == autoDeductID {
+            defaults.removeObject(forKey: autoDeductOwnerKey)
+            defaults.removeObject(forKey: autoDeductOwnersKey)
+            defaults.removeObject(forKey: autoDeductConfiguredKey)
+        }
         return true
     }
 
@@ -620,6 +750,19 @@ enum RoomBindingPlugin {
         if let current = installed(in: defaults, bundled: bundled), !PluginRepository.isUpdate(current, manifest) {
             return false
         }
+        defaults.set(data, forKey: manifestKey)
+        return true
+    }
+
+    @discardableResult
+    static func syncMetadata(_ available: PluginManifest, defaults: UserDefaults = .standard,
+                             bundled: [PluginListing] = PluginRepository.bundledCatalog) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let current = installed(in: defaults, bundled: bundled),
+              PluginRepository.canSyncMetadata(current, available) else { return false }
+        let merged = PluginRepository.mergeMetadata(current, available)
+        guard let data = PluginRepository.manifestData(merged) else { return false }
         defaults.set(data, forKey: manifestKey)
         return true
     }

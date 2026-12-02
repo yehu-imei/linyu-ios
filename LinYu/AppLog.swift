@@ -17,11 +17,18 @@ struct LogLine: Identifiable, Hashable {
     /// 附加内容（如请求体/响应体、帧 hex）。单独一栏，方便折叠
     let detail: String?
 
-    var timeText: String {
+    private static let timeFormatterLock = NSLock()
+    private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "HH:mm:ss.SSS"
-        return f.string(from: time)
+        return f
+    }()
+
+    var timeText: String {
+        Self.timeFormatterLock.lock()
+        defer { Self.timeFormatterLock.unlock() }
+        return Self.timeFormatter.string(from: time)
     }
 }
 

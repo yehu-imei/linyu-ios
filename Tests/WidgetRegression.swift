@@ -170,6 +170,46 @@ import Foundation
         check(!ConsumptionCachePolicy.shouldUpdate(sameDevice: true, amount: 0.5, billTime: 100, cachedTime: 200), "旧账单不覆盖刚结算金额")
         check(!ConsumptionCachePolicy.shouldUpdate(sameDevice: false, amount: 1.84, billTime: 200, cachedTime: 100), "不同设备账单不串消费")
         check(!ConsumptionCachePolicy.shouldUpdate(sameDevice: true, amount: 0, billTime: 200, cachedTime: 100), "未结算零金额不抹掉历史消费")
+
+        var ccSnapshot = WidgetSnapshot()
+        let ccLoggedOut = WidgetControlPolicy.resolve(ccSnapshot)
+        check(!ccLoggedOut.isOn && ccLoggedOut.title == "一键开水" && ccLoggedOut.subtitle == "未登录" && ccLoggedOut.action == .home,
+              "控制中心未登录时引导回首页")
+        ccSnapshot.owner = "school:account"
+        ccSnapshot.lastDevice = "A"
+        ccSnapshot.devices = [
+            WidgetDevice(id: "A", name: "龙川北苑 3号楼南 320房", detail: "热水器", emoji: "🚿", selectable: true)
+        ]
+        let ccIdle = WidgetControlPolicy.resolve(ccSnapshot)
+        check(!ccIdle.isOn && ccIdle.title == "一键开水" && ccIdle.subtitle == "320房" && ccIdle.action == .start,
+              "控制中心空闲态绑定上次设备并显示短名")
+        let ccStartCmd = WidgetCommand(url: WidgetControlPolicy.commandURL(for: ccSnapshot, requestedOn: true))!
+        check(ccStartCmd.kind == .start && ccStartCmd.sn == "A" && ccStartCmd.matches(ccSnapshot),
+              "控制中心开启请求通过组件身份校验")
+        let ccStaleStopCmd = WidgetCommand(url: WidgetControlPolicy.commandURL(for: ccSnapshot, requestedOn: false))!
+        check(ccStaleStopCmd.kind == .home,
+              "控制中心面板陈旧显示高亮时点击关闭不反手新开订单")
+        ccSnapshot.devices[0].selectable = false
+        let ccFiltered = WidgetControlPolicy.resolve(ccSnapshot)
+        check(!ccFiltered.isOn && ccFiltered.title == "一键开水" && ccFiltered.subtitle == "选择设备" && ccFiltered.action == .home,
+              "控制中心空闲态遵守寝室筛选")
+        ccSnapshot.devices.append(WidgetDevice(id: "B", name: "321房", detail: "热水器", emoji: "🚿", running: true, orderNo: "ordB", startedAt: 888, selectable: false))
+        let ccSingleRun = WidgetControlPolicy.resolve(ccSnapshot)
+        check(ccSingleRun.isOn && ccSingleRun.title == "用水中" && ccSingleRun.subtitle == "321房" && ccSingleRun.action == .stop,
+              "控制中心单笔进行中订单优先提供关水入口且不受筛选隐藏")
+        let ccStopCmd = WidgetCommand(url: WidgetControlPolicy.commandURL(for: ccSnapshot, requestedOn: false))!
+        check(ccStopCmd.kind == .stop && ccStopCmd.sn == "B" && ccStopCmd.matches(ccSnapshot),
+              "控制中心关闭请求严格绑定原订单")
+        let ccOtherRunningStart = WidgetCommand(url: WidgetControlPolicy.commandURL(for: ccSnapshot, requestedOn: true))!
+        check(ccOtherRunningStart.kind == .home,
+              "控制中心缓存未亮但别台正在运行时只回首页不反手关阀")
+        ccSnapshot.devices[0].selectable = true
+        ccSnapshot.devices[0].running = true
+        ccSnapshot.devices[0].orderNo = "ordA"
+        ccSnapshot.devices[0].startedAt = 999
+        let ccMultiRun = WidgetControlPolicy.resolve(ccSnapshot)
+        check(ccMultiRun.isOn && ccMultiRun.title == "多台用水中" && ccMultiRun.subtitle == "点按查看" && ccMultiRun.action == .home,
+              "控制中心多台同时用水时不猜测关闭目标")
         if failures > 0 { fatalError("\(failures) widget checks failed") }
     }
 }

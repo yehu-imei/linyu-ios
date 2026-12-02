@@ -99,5 +99,52 @@ enum SessionIsolationRegression {
         _ = await deduct.requestDeduct(consumeDate: "old-date")
         check(ApiClient.postPaths.isEmpty, "旧账号代扣服务不能使用新凭据发起扣款")
         ApiClient.getResponses = [:]
+
+        let autoDeductOrder = AutoDeductOrder(owner: ownerA, orderNo: "previous")
+        let bill = UnpaidBill(orderId: nil, orderNo: "previous", consumeDate: "2026-11-28 23:50:00",
+                              consumeMoney: "1.90", description: nil)
+        let older = UnpaidBill(orderId: nil, orderNo: "older", consumeDate: "2026-11-27 23:50:00",
+                               consumeMoney: "0.90", description: nil)
+        let sameDate = UnpaidBill(orderId: nil, orderNo: "another", consumeDate: bill.consumeDate,
+                                  consumeMoney: "0.90", description: nil)
+        let invalid = UnpaidBill(orderId: nil, orderNo: "previous", consumeDate: bill.consumeDate,
+                                 consumeMoney: "NaN", description: nil)
+        check(autoDeductOrder.matchingConsumeDate(in: [older, bill]) == bill.consumeDate &&
+              autoDeductOrder.matchingConsumeDate(in: [older]) == nil, "自动代扣只匹配上一笔可验证订单")
+        check(autoDeductOrder.matchingConsumeDate(in: [bill, sameDate]) == nil &&
+              autoDeductOrder.matchingConsumeDate(in: [invalid]) == nil, "金额或账单定位不确定时不自动扣款")
+
+        let reservationURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LinYu.AutoDeduct.\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: reservationURL) }
+        AutoDeductOrderStore.remember(owner: ownerA, orderNo: "previous", at: reservationURL)
+        AutoDeductOrderStore.remember(owner: ownerB, orderNo: "other-order", at: reservationURL)
+        check(AutoDeductOrderStore.latest(for: ownerA, at: reservationURL)?.orderNo == "previous" &&
+              AutoDeductOrderStore.latest(for: ownerB, at: reservationURL)?.orderNo == "other-order",
+              "多账号自动代扣线索按 owner 隔离，互不覆盖")
+        check(AutoDeductOrderStore.claim(autoDeductOrder, at: reservationURL), "发出代扣前落盘本次尝试")
+        AutoDeductOrderStore.remember(owner: ownerA, orderNo: "previous", at: reservationURL)
+        check(!AutoDeductOrderStore.claim(autoDeductOrder, at: reservationURL) &&
+              AutoDeductOrderStore.latest(for: ownerA, at: reservationURL)?.attempted == true &&
+              AutoDeductOrderStore.latest(for: ownerB, at: reservationURL)?.attempted == false,
+              "回执未知或记录重复时不重复自动扣款且不影响其他账号")
+        AutoDeductOrderStore.clear(owner: ownerA, orderNo: "previous", at: reservationURL)
+        check(AutoDeductOrderStore.latest(for: ownerA, at: reservationURL) == nil &&
+              AutoDeductOrderStore.latest(for: ownerB, at: reservationURL)?.orderNo == "other-order",
+              "结清清理只移除对应账号匹配的订单线索")
+
+        let liquidFallbackJSON = Data(#"{"downData":"AA","consumeDate":"20261130120000","orderNo":null,"liquidOrderNo":"LIQ-001"}"#.utf8)
+        let decodedRate = try? JSONDecoder().decode(BluetoothRateOrderData.self, from: liquidFallbackJSON)
+        check(decodedRate?.resolvedOrderNo == "LIQ-001", "蓝牙费率响应 orderNo 为空时回退 liquidOrderNo")
+
+        let yesterdayBle = UnpaidBill(orderId: "9001", orderNo: nil, consumeDate: "2026-11-30 22:15:08",
+                                      consumeMoney: "1.36", description: nil)
+        check(AutoDeductBillPolicy.plan(bills: [yesterdayBle, older], attemptedDates: []) ==
+              .ready(["2026-11-27 23:50:00", "2026-11-30 22:15:08"]),
+              "开水前自动代扣支持既有未支付账单与无订单号账单并按时间升序结清")
+        if case .blocked = AutoDeductBillPolicy.plan(bills: [yesterdayBle], attemptedDates: ["2026-11-30 22:15:08"]) {
+        } else {
+            check(false, "结果未知的已尝试消费时间不重复自动代扣")
+        }
     }
 }

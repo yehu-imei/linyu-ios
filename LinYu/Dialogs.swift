@@ -181,8 +181,12 @@ struct DeviceDetailDialogView: View {
     let isOwner: Bool
     let onDismiss: () -> Void
     let onConfirm: () -> Void
+    var onStop: (() -> Void)? = nil
+    var onForceStart: (() -> Void)? = nil
     let isFavorite: Bool
     let onFavorite: () -> Void
+
+    @State private var confirmForceStart = false
 
     private var typeLabel: String {
         if device.isDrinkingWater {
@@ -196,43 +200,79 @@ struct DeviceDetailDialogView: View {
     }
 
     var body: some View {
-        DialogScrim(onTapOutside: onDismiss) {
-            AlertCard(
-                title: typeLabel,
-                titleEmoji: device.typeEmoji,
-                titleAlign: .center,
-                subtitle: device.displayName,
-                titleTrailing: AnyView(HomeFavoriteButton(selected: isFavorite, action: onFavorite))
-            ) {
-                VStack(spacing: 0) {
-                    DetailRowView(label: "类型", value: device.typeName)
-                    DetailRowView(label: "SN 码", value: device.snCode ?? "-")
-                    DetailRowView(label: "MAC 地址", value: device.macAddress ?? "-")
-                    DetailRowView(label: "预扣金额", value: MoneyFormat.withSymbol(device.withholdYuan))
-                    DetailRowView(label: "状态", value: isActive ? "使用中" : "空闲")
-                    if device.needsBluetoothControl {
-                        Text("使用期间请保持蓝牙开启并留在设备附近，以便结束用水。")
-                            .font(.system(size: 13))
-                            .foregroundStyle(colors.textSecondary)
-                            .lineSpacing(4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, 10)
+        ZStack {
+            DialogScrim(onTapOutside: onDismiss) {
+                AlertCard(
+                    title: typeLabel,
+                    titleEmoji: device.typeEmoji,
+                    titleAlign: .center,
+                    subtitle: device.displayName,
+                    titleTrailing: AnyView(HomeFavoriteButton(selected: isFavorite, action: onFavorite))
+                ) {
+                    VStack(spacing: 0) {
+                        DetailRowView(label: "类型", value: device.typeName)
+                        DetailRowView(label: "SN 码", value: device.snCode ?? "-")
+                        DetailRowView(label: "MAC 地址", value: device.macAddress ?? "-")
+                        DetailRowView(label: "预扣金额", value: MoneyFormat.withSymbol(device.withholdYuan))
+                        DetailRowView(label: "状态", value: isActive ? "使用中" : "空闲")
+                        if device.needsBluetoothControl {
+                            Text("使用期间请保持蓝牙开启并留在设备附近，以便结束用水。")
+                                .font(.system(size: 13))
+                                .foregroundStyle(colors.textSecondary)
+                                .lineSpacing(4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 10)
+                        }
+                    }
+                } actions: {
+                    if onForceStart != nil {
+                        DialogTextButton(title: "结束并开始", color: colors.accent) {
+                            confirmForceStart = true
+                        }
+                    }
+                    if let onStop, isActive, isOwner {
+                        DialogTextButton(title: "结束用水", color: colors.warning) {
+                            onStop()
+                            onDismiss()
+                        }
+                    }
+                    DialogTextButton(title: "取消", color: colors.accent, action: onDismiss)
+                    let canUse = !isActive || isOwner
+                    let txt: String = {
+                        if isActive && !isOwner { return "占用中" }
+                        if isActive { return "恢复使用" }
+                        return startText
+                    }()
+                    DialogFilledButton(
+                        title: txt,
+                        color: canUse ? colors.accent : colors.textSecondary,
+                        enabled: canUse
+                    ) {
+                        if canUse { onConfirm(); onDismiss() }
                     }
                 }
-            } actions: {
-                DialogTextButton(title: "取消", color: colors.accent, action: onDismiss)
-                let canUse = !isActive || isOwner
-                let txt: String = {
-                    if isActive && !isOwner { return "他人使用中" }
-                    if isActive { return "恢复使用" }
-                    return startText
-                }()
-                DialogFilledButton(
-                    title: txt,
-                    color: canUse ? colors.accent : colors.textSecondary,
-                    enabled: canUse
-                ) {
-                    if canUse { onConfirm(); onDismiss() }
+            }
+
+            if confirmForceStart {
+                DialogScrim(onTapOutside: { confirmForceStart = false }) {
+                    AlertCard(title: "结束当前用水并重新开启？", titleAlign: .leading) {
+                        Text(
+                            "这会立即通过蓝牙关闭该设备阀门，确认回到空闲后开始你的计费。" +
+                            "若现场确实有人正在用水，对方出水会被直接中断。请确认现场无人使用后再继续。"
+                        )
+                        .font(.system(size: 14))
+                        .foregroundStyle(colors.textPrimary)
+                        .lineSpacing(4)
+                    } actions: {
+                        DialogTextButton(title: "取消", color: colors.accent) {
+                            confirmForceStart = false
+                        }
+                        DialogTextButton(title: "结束并开始", color: colors.warning) {
+                            confirmForceStart = false
+                            onForceStart?()
+                            onDismiss()
+                        }
+                    }
                 }
             }
         }

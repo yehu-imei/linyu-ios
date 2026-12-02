@@ -144,6 +144,91 @@ final class DeductService: ObservableObject {
         }
     }
 
+    struct AutoDeductResult {
+        let canOpen: Bool
+        var message: String? = nil
+    }
+
+    func autoDeductUnpaid(owner: String, canDeduct: () -> Bool) async -> AutoDeductResult {
+        let proceed = AutoDeductResult(canOpen: true)
+        guard isCurrent, !owner.isEmpty, canDeduct() else { return proceed }
+        guard deductingConsumeDate == nil else {
+            return .init(canOpen: false, message: Self.busyMessage)
+        }
+
+        // 查账期间也占用现有代扣锁，避免钱包里的手动扣款和这一笔并行。
+        deductingConsumeDate = ""
+        defer { deductingConsumeDate = nil }
+        guard let unpaid = await reconcile() else { return proceed }
+        let unpaidDates = Set(unpaid.compactMap { $0.consumeDate?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        AutoDeductAttemptStore.retain(owner: owner, stillUnpaidDates: unpaidDates)
+        AutoDeductOrderStore.clearAll(owner: owner)
+        if unpaid.isEmpty {
+            return proceed
+        }
+        guard canDeduct() else { return proceed }
+
+        let attemptedDates = AutoDeductAttemptStore.dates(for: owner)
+        let datesToDeduct: [String]
+        switch AutoDeductBillPolicy.plan(bills: unpaid, attemptedDates: attemptedDates) {
+        case .nothingToDeduct:
+            return proceed
+        case let .blocked(reason):
+            return .init(canOpen: false, message: reason)
+        case let .ready(dates):
+            datesToDeduct = dates
+        }
+
+        for date in datesToDeduct {
+            guard isCurrent, canDeduct() else { return proceed }
+            guard ActiveOrderStore.all().isEmpty,
+                  AutoDeductAttemptStore.claim(owner: owner, consumeDate: date) else {
+                return .init(canOpen: false, message: "未支付账单状态已变化，请核对后重试")
+            }
+            deductingConsumeDate = date
+            let result = await deductOnce(date)
+            switch result {
+            case .ok:
+                continue
+            case let .failed(_, reason):
+                AutoDeductAttemptStore.unclaim(owner: owner, consumeDate: date)
+                _ = await reconcile()
+                return .init(canOpen: false, message: reason ?? "自动代扣失败，请到账单页处理")
+            case .unknown:
+                let refreshed = await reconcile()
+                guard isCurrent else { return .init(canOpen: false) }
+                if let refreshed {
+                    let remain = Set(refreshed.compactMap { $0.consumeDate?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                    AutoDeductAttemptStore.retain(owner: owner, stillUnpaidDates: remain)
+                    if refreshed.isEmpty {
+                        AutoDeductOrderStore.clearAll(owner: owner)
+                        onBillsChanged?()
+                        return .init(canOpen: true, message: "已经自动结清未支付订单")
+                    }
+                }
+                return .init(canOpen: false, message: "自动代扣结果未确认，请到账单页核对上一笔账单")
+            }
+        }
+
+        let refreshed = await reconcile()
+        guard isCurrent else { return .init(canOpen: false) }
+        if let refreshed {
+            let remain = Set(refreshed.compactMap { $0.consumeDate?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+            AutoDeductAttemptStore.retain(owner: owner, stillUnpaidDates: remain)
+            if refreshed.isEmpty {
+                AutoDeductOrderStore.clearAll(owner: owner)
+                onBillsChanged?()
+                let tip = datesToDeduct.count == 1 ? "已经自动结清上一笔订单" : "已经自动结清 \(datesToDeduct.count) 笔未支付订单"
+                return .init(canOpen: true, message: tip)
+            }
+            if datesToDeduct.contains(where: { !remain.contains($0) }) {
+                onBillsChanged?()
+                return .init(canOpen: false, message: "部分未结清账单仍待处理，请到账单页核对")
+            }
+        }
+        return .init(canOpen: false, message: "自动代扣结果未确认，请到账单页核对上一笔账单")
+    }
+
     /// 手动请求代扣（单笔）
     func requestDeduct(consumeDate: String) async -> DeductResult {
         guard isCurrent else { return .unknown(consumeDate: consumeDate) }
@@ -162,6 +247,8 @@ final class DeductService: ObservableObject {
         guard isCurrent else { return .unknown(consumeDate: consumeDate) }
         switch result {
         case .ok:
+            let owner = ProjectAuthContext.owner(userId: Session.shared.userId, projectId: Session.shared.projectId, accountId: Session.shared.accountId)
+            AutoDeductAttemptStore.unclaim(owner: owner, consumeDate: consumeDate)
             // 成功后立刻把这条从列表里摘掉，不等网络往返
             bills.removeAll { $0.consumeDate == consumeDate }
             await load()
@@ -201,6 +288,8 @@ final class DeductService: ObservableObject {
             switch result {
             case .ok:
                 ok += 1
+                let owner = ProjectAuthContext.owner(userId: Session.shared.userId, projectId: Session.shared.projectId, accountId: Session.shared.accountId)
+                AutoDeductAttemptStore.unclaim(owner: owner, consumeDate: date)
                 bills.removeAll { $0.consumeDate == date }
             case let .failed(_, reason):
                 failed += 1

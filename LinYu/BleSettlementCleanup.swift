@@ -9,6 +9,13 @@ struct BleSettlementResult {
 }
 
 enum BleSettlementCleanup {
+    /// 硬件已处于 state=3/6（已停水待结算）时，判断本机活跃订单是否允许直接补结算：
+    /// 蓝牙通道在部分项目不返回 orderNo，且云端 queryUsing 对蓝牙表恒返回空，
+    /// 仅当服务端明确返回不同的非空订单号时才拦截。
+    static func canSettlePendingOrder(localOrderNo: String, serverOrderNo: String) -> Bool {
+        localOrderNo.isEmpty || serverOrderNo.isEmpty || localOrderNo == serverOrderNo
+    }
+
     @MainActor
     static func confirm(isCurrent: () -> Bool, writeBack: () async -> Void,
                         readState: () async -> Int?) async -> Bool {

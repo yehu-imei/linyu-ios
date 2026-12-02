@@ -42,5 +42,15 @@ enum BleSettlementRegression {
               "清理未确认保留记账与金额，不进入失败上报")
         check(!BleSettlementResult.failed.uploadAccepted && BleSettlementResult.failed.amount == nil,
               "未上传成功不冒充已记账")
+        check(BleSettlementCleanup.canSettlePendingOrder(localOrderNo: "", serverOrderNo: ""),
+              "蓝牙无订单号且云端无订单时允许对 state=3/6 补结算")
+        check(BleSettlementCleanup.canSettlePendingOrder(localOrderNo: "", serverOrderNo: "ORD-1"),
+              "本地无订单号时允许对已停水设备补结算")
+        check(BleSettlementCleanup.canSettlePendingOrder(localOrderNo: "ORD-1", serverOrderNo: ""),
+              "云端查询为空（蓝牙表常态）时允许对本地订单补结算")
+        check(BleSettlementCleanup.canSettlePendingOrder(localOrderNo: "ORD-1", serverOrderNo: "ORD-1"),
+              "云端与本地订单号一致时允许补结算")
+        check(!BleSettlementCleanup.canSettlePendingOrder(localOrderNo: "ORD-1", serverOrderNo: "ORD-2"),
+              "云端明确返回不同订单号时拒绝误清")
     }
 }

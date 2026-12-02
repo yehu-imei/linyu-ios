@@ -102,8 +102,9 @@ struct BluetoothRateOrderData: Decodable {
     let downData: String?
     /// 失败上报时要用的凭证，开阀成功时就要存下来
     let consumeDate: String?
-    /// ⚠️ 蓝牙表这条通道可能返回 null —— 结算用 consumeDate + xfData，不依赖它
+    /// ⚠️ 蓝牙表这条通道可能返回 null，部分学校放在 `liquidOrderNo` —— 结算用 consumeDate + xfData，不依赖它
     let orderNo: String?
+    let liquidOrderNo: String?
     let preDeductMoney: String?
     let preDeductMoneySend: String?
     let realMoney: String?
@@ -113,6 +114,13 @@ struct BluetoothRateOrderData: Decodable {
     let autoDisConTime: Int?
     let chargeMethod: Int?
     let minChargeUnit: Int?
+
+    /// 优先 `orderNo`，为空时回退 `liquidOrderNo`（与 Android `BleShowerController` 一致）
+    var resolvedOrderNo: String {
+        if let o = orderNo, !o.isEmpty { return o }
+        if let l = liquidOrderNo, !l.isEmpty { return l }
+        return ""
+    }
 
     /// 展示用：预扣金额（元）
     var preDeductYuan: Double? {

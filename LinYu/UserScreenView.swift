@@ -17,6 +17,7 @@ struct UserScreenView: View {
     let roomPluginInstalled: Bool
     let trendPluginInstalled: Bool
     let keepScreenOnPluginInstalled: Bool
+    let autoDeductPluginInstalled: Bool
     let backgroundPluginInstalled: Bool
     let runtimeLogPluginInstalled: Bool
     let onOpenPluginManagement: () -> Void
@@ -34,7 +35,7 @@ struct UserScreenView: View {
 
     init(flow: ShowerFlow, scanner: BLEScanner, settingsVisible: Binding<Bool>, editMode: Binding<Bool>,
          roomPluginInstalled: Bool, trendPluginInstalled: Bool, keepScreenOnPluginInstalled: Bool,
-         backgroundPluginInstalled: Bool, runtimeLogPluginInstalled: Bool,
+         autoDeductPluginInstalled: Bool, backgroundPluginInstalled: Bool, runtimeLogPluginInstalled: Bool,
          onOpenPluginManagement: @escaping () -> Void) {
         self.flow = flow
         self.scanner = scanner
@@ -43,6 +44,7 @@ struct UserScreenView: View {
         self.roomPluginInstalled = roomPluginInstalled
         self.trendPluginInstalled = trendPluginInstalled
         self.keepScreenOnPluginInstalled = keepScreenOnPluginInstalled
+        self.autoDeductPluginInstalled = autoDeductPluginInstalled
         self.backgroundPluginInstalled = backgroundPluginInstalled
         self.runtimeLogPluginInstalled = runtimeLogPluginInstalled
         self.onOpenPluginManagement = onOpenPluginManagement
@@ -253,6 +255,7 @@ struct UserScreenView: View {
             case .boundRoom: return roomPluginInstalled
             case .trend: return trendPluginInstalled
             case .keepScreenOn: return keepScreenOnPluginInstalled
+            case .autoDeduct: return autoDeductPluginInstalled
             case .background: return backgroundPluginInstalled
             case .log: return runtimeLogPluginInstalled
             default: return true
@@ -417,6 +420,7 @@ struct UserScreenView: View {
         case .notify: NotifyCardView()
         case .trend: TrendToggleCardView()
         case .keepScreenOn: KeepScreenOnCardView()
+        case .autoDeduct: AutoDeductCardView()
         case .background: BackgroundCardView()
         case .boundRoom: BoundRoomCardView(scanner: scanner, store: store)
         case .update: SoftwareUpdateCard()

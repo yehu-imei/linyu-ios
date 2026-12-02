@@ -179,8 +179,9 @@ struct ShowerScreenView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("返回（不结束用水）")
+            .frame(height: PageLayout.titleHeight)
             .padding(.leading, 8)
-            .padding(.top, 8)
+            .padding(.top, PageLayout.topInset)
         }
         .onAppear { updateScreenAwake() }
         .onChange(of: scenePhase) { _ in updateScreenAwake() }

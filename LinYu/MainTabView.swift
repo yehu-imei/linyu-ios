@@ -114,6 +114,7 @@ struct MainTabView: View {
                                            roomPluginInstalled: hasPlugin(InstalledPlugins.roomBindingID),
                                            trendPluginInstalled: hasPlugin(InstalledPlugins.consumptionTrendID),
                                            keepScreenOnPluginInstalled: hasPlugin(InstalledPlugins.keepScreenOnID),
+                                           autoDeductPluginInstalled: hasPlugin(InstalledPlugins.autoDeductID),
                                            backgroundPluginInstalled: backgroundPluginInstalled,
                                            runtimeLogPluginInstalled: hasPlugin(InstalledPlugins.runtimeLogID),
                                            onOpenPluginManagement: { showPluginManagement = true })
@@ -160,10 +161,19 @@ struct MainTabView: View {
                     installed: orderedPlugins,
                     backgroundPluginInstalled: backgroundPluginInstalled,
                     onInstall: { plugin in
-                        if plugin.id == InstalledPlugins.backgroundID && !InstalledPlugins.isInstalled(plugin.id) {
+                        let wasInstalled = InstalledPlugins.isInstalled(plugin.id)
+                        if plugin.id == InstalledPlugins.backgroundID && !wasInstalled {
                             guard backgrounds.clearPluginData() else { return false }
                         }
                         guard InstalledPlugins.install(plugin) else { return false }
+                        if plugin.id == InstalledPlugins.autoDeductID && !wasInstalled && Session.shared.isLoggedIn {
+                            let owner = ProjectAuthContext.owner(
+                                userId: Session.shared.userId,
+                                projectId: Session.shared.projectId,
+                                accountId: Session.shared.accountId
+                            )
+                            InstalledPlugins.setAutoDeductEnabled(owner: owner, enabled: true)
+                        }
                         syncPlugins()
                         return true
                     },
@@ -174,6 +184,11 @@ struct MainTabView: View {
                         guard InstalledPlugins.uninstall(id) else { return false }
                         syncPlugins()
                         return true
+                    },
+                    onSyncMetadata: { listings in
+                        let count = InstalledPlugins.syncMetadata(listings)
+                        if count > 0 { syncPlugins() }
+                        return count
                     },
                     onMove: movePlugin,
                     onDismiss: { showPluginManagement = false },
@@ -224,6 +239,7 @@ struct MainTabView: View {
             flow.peripheralProvider = { [scanner] sn in scanner.peripheral(forSn: sn) }
             flow.centralProvider = { [scanner] in scanner.manager }
             flow.deviceInfoProvider = { [store] sn in store.deviceInfos[sn] }
+            flow.deductService = deduct
             store.onBillsLoaded = { [weak flow] bills in _ = flow?.reconcileLoadedBills(bills) }
             await processNotificationActions()
             await processWidgetCommand()
@@ -390,6 +406,7 @@ struct MainTabView: View {
 
     @MainActor private func processWidgetCommand() async {
         guard store.sessionIsCurrent else { return }
+        widgets.consumePendingControlRequest()
         if consumeWidgetNavigation() { return }
         guard let request = widgets.command else { return }
         guard UIApplication.shared.applicationState == .active else {
@@ -485,7 +502,7 @@ struct MainTabView: View {
     private var flowDialogs: some View {
         ZStack {
             if let message = widgets.operationMessage, !flow.isStarting,
-               flow.errorMessage == nil, flow.bleConfirmDevice == nil {
+               flow.errorMessage == nil, flow.bleConfirmDevice == nil, flow.forceReplaceConfirmDevice == nil {
                 OpeningDialogView(progress: message, title: "正在处理")
             }
             if flow.isStarting {
@@ -508,6 +525,21 @@ struct MainTabView: View {
                     deviceName: device.displayName,
                     onConfirm: { Task { await flow.confirmBleOpen() } },
                     onDismiss: { flow.dismissBleConfirm() }
+                )
+            }
+            if flow.forceReplaceConfirmDevice != nil {
+                ConfirmDialogView(
+                    title: "结束当前用水并重新开启？",
+                    message: "检测到该蓝牙设备当前非空闲（可能有人正在用水，或上一笔记录尚未释放）。继续将通过蓝牙关闭阀门、结清设备记录后开始你的计费；若现场有人正在用水，对方出水会被立即中断。请确认现场无人使用后再继续。",
+                    confirmTitle: "结束并开始",
+                    destructive: true,
+                    onConfirm: {
+                        Task {
+                            await flow.confirmForceReplace()
+                            if flow.activeOrder != nil { showerMinimized = false }
+                        }
+                    },
+                    onDismiss: { flow.dismissForceReplace() }
                 )
             }
             if let notice = flow.autoClose {

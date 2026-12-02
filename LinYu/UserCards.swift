@@ -327,6 +327,46 @@ struct KeepScreenOnCardView: View {
     }
 }
 
+struct AutoDeductCardView: View {
+    @Environment(\.appColors) private var colors
+    @EnvironmentObject private var session: Session
+    @AppStorage(InstalledPlugins.autoDeductOwnersKey) private var ownersJson = ""
+    @AppStorage(InstalledPlugins.autoDeductOwnerKey) private var legacyOwner = ""
+
+    private var owner: String {
+        ProjectAuthContext.owner(userId: session.userId, projectId: session.projectId, accountId: session.accountId)
+    }
+
+    var body: some View {
+        let _ = ownersJson
+        let _ = legacyOwner
+        BaseCard {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("自动代扣")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(colors.textPrimary)
+                    Text("开阀时自动补扣上一笔未结清订单")
+                        .font(.system(size: 13))
+                        .foregroundStyle(colors.textSecondary)
+                }
+                Spacer(minLength: 12)
+                Toggle("自动代扣", isOn: Binding(
+                    get: {
+                        guard session.isLoggedIn else { return false }
+                        InstalledPlugins.ensureInstalledAutoDeductInitialized(owner: owner)
+                        return InstalledPlugins.isAutoDeductEnabled(owner: owner)
+                    },
+                    set: { if session.isLoggedIn { InstalledPlugins.setAutoDeductEnabled(owner: owner, enabled: $0) } }
+                ))
+                .labelsHidden()
+                .tint(colors.accent)
+                .disabled(!session.isLoggedIn)
+            }
+        }
+    }
+}
+
 // MARK: - 背景装扮
 
 /// 背景装扮 —— 逐条对照 Android `UserScreen.BackgroundCard`。

@@ -10,7 +10,7 @@
 
 **⬇️ [下载 linyu-v3.2.0.ipa](https://github.com/yehu-imei/linyu-ios/releases/tag/v3.2.0)** · [Gitee 镜像](https://gitee.com/yehu-imei/linyu-ios/releases) · [安装教程](https://github.com/yehu-imei/Guides/blob/main/Tutorial/.ipa%E7%9A%84%E5%AE%89%E8%A3%85.md)
 
-> 支持 iOS 16 及以上，桌面小组件需 iOS 17 及以上。IPA 需要自行签名安装
+> 支持 iOS 16 及以上，桌面小组件需 iOS 17 及以上，控制中心开关需 iOS 18 及以上。IPA 需要自行签名安装
 > Android 版本请前往 [淋浴主仓库](https://github.com/yehu-imei/linyu)
 
 ## ✨ 功能
@@ -31,8 +31,9 @@
 - **消费趋势**：近七天与本月统计，支持柱形图、折线图切换
 - **上次消费**：展示对应设备最近一次消费，方便核对用水支出
 
-### 🧩 桌面小组件
+### 🧩 桌面小组件与控制中心
 
+- **控制中心开关（iOS 18+）**：在系统控制中心、锁屏底部或操作按钮添加「淋浴开关」，一键开启或关闭上次使用的设备
 - **小型组件**：设备信息、使用状态、上次消费与开关入口
 - **中型组件**：切换设备控制、附近设备和账单页面
 - **快捷操作**：打开 App 操作对应设备，或进入设备详情、账单页面

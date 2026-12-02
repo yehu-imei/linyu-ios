@@ -22,6 +22,217 @@ struct ActiveOrderRecord: Codable, Equatable {
     var authOwner: String? = nil
 }
 
+struct AutoDeductOrder: Codable, Equatable {
+    let owner: String
+    let orderNo: String
+    var attempted = false
+
+    func matchingConsumeDate(in bills: [UnpaidBill]) -> String? {
+        guard !orderNo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let matches = bills.filter { $0.orderNo == orderNo }
+        guard matches.count == 1, let bill = matches.first,
+              let amount = bill.yuan, amount.isFinite, amount > 0,
+              let date = bill.consumeDate, !date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              bills.filter({ $0.consumeDate == date }).count == 1 else { return nil }
+        return date
+    }
+}
+
+enum AutoDeductOrderStore {
+    private static let storageURL = try? FileManager.default
+        .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        .appendingPathComponent("last-auto-deduct-order.json")
+    private static let lock = NSLock()
+
+    private static func readMap(_ url: URL) -> [String: AutoDeductOrder] {
+        guard let data = try? Data(contentsOf: url) else { return [:] }
+        if let list = try? JSONDecoder().decode([AutoDeductOrder].self, from: data) {
+            return Dictionary(uniqueKeysWithValues: list.filter { !$0.owner.isEmpty }.map { ($0.owner, $0) })
+        }
+        if let legacy = try? JSONDecoder().decode(AutoDeductOrder.self, from: data), !legacy.owner.isEmpty {
+            return [legacy.owner: legacy]
+        }
+        return [:]
+    }
+
+    private static func writeMap(_ map: [String: AutoDeductOrder], to url: URL) throws {
+        if map.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        let sorted = map.values.sorted { $0.owner < $1.owner }
+        try JSONEncoder().encode(sorted).write(to: url, options: .atomic)
+    }
+
+    static func latest(for owner: String? = nil, at file: URL? = nil) -> AutoDeductOrder? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let url = file ?? storageURL else { return nil }
+        let map = readMap(url)
+        if let owner, !owner.isEmpty { return map[owner] }
+        return map.count == 1 ? map.values.first : nil
+    }
+
+    static func remember(owner: String, orderNo: String, at file: URL? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !owner.isEmpty, let url = file ?? storageURL else { return }
+        var map = readMap(url)
+        if let previous = map[owner], previous.orderNo == orderNo { return }
+        map[owner] = AutoDeductOrder(owner: owner, orderNo: orderNo)
+        try? writeMap(map, to: url)
+    }
+
+    static func claim(_ order: AutoDeductOrder, at file: URL? = nil) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !order.owner.isEmpty, let url = file ?? storageURL, !order.attempted else { return false }
+        var map = readMap(url)
+        guard map[order.owner] == order else { return false }
+        var attempted = order
+        attempted.attempted = true
+        map[order.owner] = attempted
+        do {
+            try writeMap(map, to: url)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    static func clear(owner: String, orderNo: String, at file: URL? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !owner.isEmpty, let url = file ?? storageURL else { return }
+        var map = readMap(url)
+        guard map[owner]?.orderNo == orderNo else { return }
+        map.removeValue(forKey: owner)
+        try? writeMap(map, to: url)
+    }
+
+    static func clearAll(owner: String, at file: URL? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !owner.isEmpty, let url = file ?? storageURL else { return }
+        var map = readMap(url)
+        guard map.removeValue(forKey: owner) != nil else { return }
+        try? writeMap(map, to: url)
+    }
+}
+
+enum AutoDeductBillPolicy {
+    enum Plan: Equatable {
+        case nothingToDeduct
+        case ready([String])
+        case blocked(String)
+    }
+
+    static func plan(bills: [UnpaidBill], attemptedDates: Set<String>) -> Plan {
+        guard !bills.isEmpty else { return .nothingToDeduct }
+        var normalizedDates: [String] = []
+        normalizedDates.reserveCapacity(bills.count)
+        for bill in bills {
+            let date = (bill.consumeDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !date.isEmpty else {
+                return .blocked("存在缺少消费时间的未结清账单，请到账单页处理")
+            }
+            guard let amount = bill.yuan, amount.isFinite, amount > 0 else {
+                return .blocked("存在金额待确认的未结清账单，请到账单页核对")
+            }
+            normalizedDates.append(date)
+        }
+        guard Set(normalizedDates).count == normalizedDates.count else {
+            return .blocked("存在相同消费时间的未结清账单，请到账单页处理")
+        }
+        if normalizedDates.contains(where: { attemptedDates.contains($0) }) {
+            return .blocked("上一笔自动代扣结果尚未确认，请到账单页核对处理")
+        }
+        return .ready(normalizedDates.sorted())
+    }
+}
+
+enum AutoDeductAttemptStore {
+    private struct Entry: Codable {
+        let owner: String
+        let dates: [String]
+    }
+
+    private static let storageURL = try? FileManager.default
+        .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        .appendingPathComponent("auto-deduct-attempted-dates.json")
+    private static let lock = NSLock()
+
+    private static func readMap(_ url: URL) -> [String: Set<String>] {
+        guard let data = try? Data(contentsOf: url),
+              let list = try? JSONDecoder().decode([Entry].self, from: data) else { return [:] }
+        var result: [String: Set<String>] = [:]
+        for item in list where !item.owner.isEmpty {
+            let cleaned = Set(item.dates.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+            if !cleaned.isEmpty { result[item.owner] = cleaned }
+        }
+        return result
+    }
+
+    private static func writeMap(_ map: [String: Set<String>], to url: URL) throws {
+        let nonEmpty = map.filter { !$0.key.isEmpty && !$0.value.isEmpty }
+        if nonEmpty.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        let list = nonEmpty.keys.sorted().map { Entry(owner: $0, dates: nonEmpty[$0]!.sorted()) }
+        try JSONEncoder().encode(list).write(to: url, options: .atomic)
+    }
+
+    static func dates(for owner: String, at file: URL? = nil) -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !owner.isEmpty, let url = file ?? storageURL else { return [] }
+        return readMap(url)[owner] ?? []
+    }
+
+    static func claim(owner: String, consumeDate: String, at file: URL? = nil) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let normalized = consumeDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !owner.isEmpty, !normalized.isEmpty, let url = file ?? storageURL else { return false }
+        var map = readMap(url)
+        var current = map[owner] ?? []
+        guard !current.contains(normalized) else { return false }
+        current.insert(normalized)
+        map[owner] = current
+        do {
+            try writeMap(map, to: url)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    static func unclaim(owner: String, consumeDate: String, at file: URL? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        let normalized = consumeDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !owner.isEmpty, !normalized.isEmpty, let url = file ?? storageURL else { return }
+        var map = readMap(url)
+        guard var current = map[owner], current.remove(normalized) != nil else { return }
+        if current.isEmpty { map.removeValue(forKey: owner) } else { map[owner] = current }
+        try? writeMap(map, to: url)
+    }
+
+    static func retain(owner: String, stillUnpaidDates: Set<String>, at file: URL? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !owner.isEmpty, let url = file ?? storageURL else { return }
+        var map = readMap(url)
+        guard let current = map[owner] else { return }
+        let normalized = Set(stillUnpaidDates.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        let retained = current.intersection(normalized)
+        guard retained != current else { return }
+        if retained.isEmpty { map.removeValue(forKey: owner) } else { map[owner] = retained }
+        try? writeMap(map, to: url)
+    }
+}
+
 /// 活跃订单仓库 —— 逐条对照 Android 的 `data/ActiveOrderRepository.kt`。
 ///
 /// ## 它解决什么问题

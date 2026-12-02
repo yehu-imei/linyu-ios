@@ -17,6 +17,7 @@ final class BackgroundStore: ObservableObject {
     @Published private var images: [BackgroundScope: UIImage] = [:]
     @Published private var options: [BackgroundScope: BackgroundOptions] = [:]
     private var accents: [BackgroundScope: UIColor] = [:]
+    private var dirtyScopes: Set<BackgroundScope> = []
     private init() {
         for scope in BackgroundScope.allCases {
             images[scope] = UIImage(contentsOfFile: Self.url(scope).path)
@@ -122,8 +123,21 @@ final class BackgroundStore: ObservableObject {
     }
 
     func settings(_ scope: BackgroundScope) -> BackgroundOptions { options[scope] ?? BackgroundOptions() }
+    func preview(_ scope: BackgroundScope, _ value: BackgroundOptions) {
+        options[scope] = value
+        dirtyScopes.insert(scope)
+    }
+    func persist(_ scope: BackgroundScope) {
+        guard dirtyScopes.remove(scope) != nil else { return }
+        let value = settings(scope)
+        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: "background.\(scope.rawValue)") }
+    }
+    func persistAll() {
+        for scope in Array(dirtyScopes) { persist(scope) }
+    }
     func update(_ scope: BackgroundScope, _ value: BackgroundOptions) {
         options[scope] = value
+        dirtyScopes.remove(scope)
         if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: "background.\(scope.rawValue)") }
     }
     func save(_ data: Data, scope: BackgroundScope) throws {
@@ -150,6 +164,7 @@ final class BackgroundStore: ObservableObject {
         accents[scope] = nil
         images[scope] = nil
         options[scope] = nil
+        dirtyScopes.remove(scope)
         UserDefaults.standard.removeObject(forKey: "background.\(scope.rawValue)")
     }
 
@@ -176,10 +191,14 @@ struct AppBackground: View {
                 colors.background
                 if backgroundPluginInstalled, let image = backgrounds.image(scope) {
                     let settings = backgrounds.settings(scope)
-                    Image(uiImage: image).resizable().scaledToFill()
+                    let base = Image(uiImage: image).resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                        .brightness(settings.brightness - 1).blur(radius: settings.blur)
-                        .opacity(settings.opacity)
+                        .brightness(settings.brightness - 1)
+                    if settings.blur > 0 {
+                        base.blur(radius: settings.blur).opacity(settings.opacity)
+                    } else {
+                        base.opacity(settings.opacity)
+                    }
                 }
             }.frame(width: geometry.size.width, height: geometry.size.height).clipped()
         }.ignoresSafeArea().allowsHitTesting(false)
@@ -247,7 +266,10 @@ struct CustomBackgroundView: View {
                         scopeChip("主页", value: .home)
                         scopeChip("使用页", value: .shower)
                     }
-                    .onChange(of: scope) { Prefs.backgroundScope = $0.rawValue }
+                    .onChange(of: scope) { newScope in
+                        backgrounds.persistAll()
+                        Prefs.backgroundScope = newScope.rawValue
+                    }
 
                     Text(scope == .home ? "应用于：首页 / 账单 / 我的" : "应用于：洗澡中的使用页")
                         .font(.system(size: 12))
@@ -355,6 +377,7 @@ struct CustomBackgroundView: View {
                 if resetConfirm { resetConfirm = false } else { onBack() }
             }
         )
+        .onDisappear { backgrounds.persistAll() }
         .task(id: selection) {
             guard let item = selection else { return }
             let destination = scope
@@ -398,10 +421,14 @@ struct CustomBackgroundView: View {
                 colors.background
                 if let image = backgrounds.image(scope) {
                     let settings = backgrounds.settings(scope)
-                    Image(uiImage: image).resizable().scaledToFill()
+                    let base = Image(uiImage: image).resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                        .brightness(settings.brightness - 1).blur(radius: settings.blur)
-                        .opacity(settings.opacity)
+                        .brightness(settings.brightness - 1)
+                    if settings.blur > 0 {
+                        base.blur(radius: settings.blur).opacity(settings.opacity)
+                    } else {
+                        base.opacity(settings.opacity)
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("示例卡片").font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(colors.textPrimary)
@@ -434,8 +461,10 @@ struct CustomBackgroundView: View {
             }.font(.system(size: 13))
             Slider(value: Binding(get: { backgrounds.settings(scope)[keyPath: keyPath] }, set: { value in
                 var options = backgrounds.settings(scope); options[keyPath: keyPath] = value
-                backgrounds.update(scope, options)
-            }), in: range).tint(colors.accent)
+                backgrounds.preview(scope, options)
+            }), in: range, onEditingChanged: { editing in
+                if !editing { backgrounds.persist(scope) }
+            }).tint(colors.accent)
                 .accessibilityLabel(title).accessibilityValue(display)
         }.padding(.vertical, 6)
     }

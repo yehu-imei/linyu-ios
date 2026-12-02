@@ -208,13 +208,35 @@ struct MainScreenView: View {
     @ViewBuilder
     private var dialogLayer: some View {
         if let d = detailDevice {
+            let sn = d.snCode ?? ""
+            let active = isDeviceActive(d)
+            let owner = flow.isOwnerFor(sn)
+            let isBle = d.needsBluetoothControl || Prefs.isBleDevice(sn)
             DeviceDetailDialogView(
                 device: d,
-                isActive: isDeviceActive(d),
+                isActive: active,
                 // 他人使用中：按钮置灰，避免拿别人的订单去开阀
-                isOwner: flow.isOwnerFor(d.snCode ?? ""),
+                isOwner: owner,
                 onDismiss: { detailDevice = nil },
                 onConfirm: { confirmOpen(d) },
+                onStop: (active && owner && isBle) ? {
+                    guard let p = scanner.peripheral(forSn: sn) else {
+                        flow.toast = "这台是蓝牙表，需要先扫描到它才能连接关闭"
+                        return
+                    }
+                    Task { await flow.stopBleFromHome(device: d, peripheral: p, central: scanner.manager) }
+                } : nil,
+                onForceStart: (InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) && isBle && active && !owner) ? {
+                    guard let p = scanner.peripheral(forSn: sn) else {
+                        flow.toast = "需要先扫描到该设备才能通过蓝牙关闭当前用水"
+                        return
+                    }
+                    Task {
+                        await flow.open(device: d, peripheral: p, central: scanner.manager,
+                                        allowAutoDeduct: true, forceReplace: true)
+                        if flow.activeOrder?.snCode == sn { onResumeOrder() }
+                    }
+                } : nil,
                 isFavorite: favoriteDevice(d).flatMap { homeLayout.favorite(matching: $0) } != nil,
                 onFavorite: { toggleFavorite(d) }
             )
@@ -618,6 +640,8 @@ struct MainScreenView: View {
                 Text("MAC: \(info?.macAddress ?? sn)")
                     .font(.system(size: 12))
                     .foregroundStyle(colors.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -807,7 +831,7 @@ struct MainScreenView: View {
             }
         }
         Task {
-            await flow.open(device: device, peripheral: peripheral, central: central)
+            await flow.open(device: device, peripheral: peripheral, central: central, allowAutoDeduct: true)
             if flow.activeOrder?.snCode == sn { onResumeOrder() }
         }
     }
@@ -855,10 +879,10 @@ struct MainScreenView: View {
                 flow.toast = "未找到蓝牙设备，请靠近后刷新"
                 return
             }
-            await flow.open(device: info, peripheral: p, central: central)
+            await flow.open(device: info, peripheral: p, central: central, allowAutoDeduct: true)
         } else {
             // 云端通道，不需要连接对象
-            await flow.open(device: info, peripheral: nil, central: nil)
+            await flow.open(device: info, peripheral: nil, central: nil, allowAutoDeduct: true)
         }
         if flow.activeOrder?.snCode == (info.snCode ?? sn) { onResumeOrder() }
     }

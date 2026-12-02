@@ -17,10 +17,24 @@ import WidgetKit
     private var needsReload = false
     private var reloadTask: Task<Void, Never>?
     private var lastSnapshot: WidgetSnapshot?
+    private var loggedSharedStoreUnavailable = false
     private var consumed: Set<String> = []
     private var delivery = WidgetDeliveryPolicy()
 
+    private func reloadSystemSurfaces() {
+        WidgetCenter.shared.reloadAllTimelines()
+        if #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadControls(ofKind: WidgetControlPolicy.kind)
+        }
+    }
+
+    func consumePendingControlRequest() {
+        guard let url = WidgetSharedStore.consumePendingControlURL() else { return }
+        receive(url)
+    }
+
     func receive(_ url: URL) {
+        WidgetSharedStore.clearPendingControlURL()
         guard let request = WidgetCommand(url: url) else { return }
         AppLog.shared.i("收到组件入口：\(request.kind.rawValue)，目标 \(request.sn)")
         guard delivery.accept(request, pending: command, handling: handling) else {
@@ -45,10 +59,11 @@ import WidgetKit
         needsReload = false
         reloadTask?.cancel()
         reloadTask = nil
+        WidgetSharedStore.clearPendingControlURL()
         var empty = WidgetSnapshot()
         if !InstalledPlugins.isInstalled(InstalledPlugins.nearbyID) { empty.nearbyDisabled = true }
         WidgetSharedStore.write(empty)
-        WidgetCenter.shared.reloadAllTimelines()
+        reloadSystemSurfaces()
     }
     func sync(store: AppDataStore, flow: ShowerFlow, scanner: BLEScanner, force: Bool = false) {
         guard store.sessionIsCurrent else { return }
@@ -175,9 +190,13 @@ import WidgetKit
         if next != previous {
             next.date = Date()
             guard WidgetSharedStore.write(next) else {
-                if lastSnapshot == nil { AppLog.shared.w("小组件共享权限不可用，请保留扩展及应用组签名") }
+                if !loggedSharedStoreUnavailable {
+                    loggedSharedStoreUnavailable = true
+                    AppLog.shared.w("小组件共享权限不可用，请保留扩展及应用组签名")
+                }
                 return
             }
+            loggedSharedStoreUnavailable = false
             lastSnapshot = next
             needsReload = true
             if identityChanged {
@@ -189,7 +208,7 @@ import WidgetKit
             reloadTask?.cancel(); reloadTask = nil
             lastReload = Date()
             needsReload = false
-            WidgetCenter.shared.reloadAllTimelines()
+            reloadSystemSurfaces()
         } else if needsReload, reloadTask == nil {
             reloadTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -197,7 +216,7 @@ import WidgetKit
                 self.reloadTask = nil
                 guard self.needsReload else { return }
                 self.needsReload = false; self.lastReload = Date()
-                WidgetCenter.shared.reloadAllTimelines()
+                self.reloadSystemSurfaces()
             }
         }
     }
@@ -292,7 +311,7 @@ import WidgetKit
                 guard DeviceInfo.inSameRoom(boundKey: RoomBindingPlugin.effectiveRoom, deviceName: info.deviceName ?? "") else {
                     flow.toast = "设备状态已变化，请刷新"; return .home
                 }
-                await flow.open(device: info, peripheral: scanner.peripheral(forSn: request.sn), central: scanner.manager)
+                await flow.open(device: info, peripheral: scanner.peripheral(forSn: request.sn), central: scanner.manager, allowAutoDeduct: true)
             }
         } catch { flow.toast = LoginFeedback.message(error) }
         return request.kind

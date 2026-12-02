@@ -25,7 +25,15 @@ struct WalletScreenView: View {
     @State private var editValue = ""
     @State private var editAccount: ProjectAuthContext?
     @State private var trendEnabled = Prefs.trendEnabled
-    @State private var showWalletBalance = false
+    /// 默认显示「这一侧确实有余额」的账户：没开一卡通时直接看趣智校园余额，
+    /// 不用先看一个空的「一卡通余额」。用户手动切换过就以用户为准，
+    /// 避免余额刷新时视图又跳回去。
+    @State private var pickedWalletBalance = false
+    @State private var walletBalancePicked = false
+    private var showWalletBalance: Bool {
+        walletBalancePicked ? pickedWalletBalance
+            : (!BalanceEstimator.hasCampusBalance && BalanceEstimator.hasWalletBalance)
+    }
 
     /// 列表只显示最近 20 次（对照 Android 的 `billList = all.take(20)`）
     private var recent: [BillDTO] { Array(store.bills.prefix(20)) }
@@ -50,7 +58,10 @@ struct WalletScreenView: View {
         ZStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Button { showWalletBalance.toggle() } label: {
+                    Button {
+                        pickedWalletBalance = !showWalletBalance
+                        walletBalancePicked = true
+                    } label: {
                         HStack(spacing: 6) {
                             Text(balanceTitle)
                                 .font(.system(size: 22, weight: .bold))

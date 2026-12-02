@@ -96,12 +96,40 @@ struct PluginRegression {
         let bundled = try PluginRepository.parseCatalog(Data(contentsOf: bundledFile))
         try check(Set(bundled.map(\.id)) == Set([
             InstalledPlugins.roomBindingID, InstalledPlugins.nearbyID, InstalledPlugins.consumptionTrendID,
-            InstalledPlugins.keepScreenOnID, InstalledPlugins.backgroundID, InstalledPlugins.runtimeLogID
-        ]), "ships all six default plugins")
+            InstalledPlugins.keepScreenOnID, InstalledPlugins.backgroundID, InstalledPlugins.runtimeLogID,
+            InstalledPlugins.autoDeductID, InstalledPlugins.bleIgnoreOccupiedID
+        ]), "ships default and optional plugin entries")
         let firstRoom = bundled.first { $0.id == InstalledPlugins.roomBindingID }!.manifest
         let suite = "linyu-plugin-regression-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
+        let autoDeduct = bundled.first { $0.id == InstalledPlugins.autoDeductID }!.manifest
+        let ownerA = "userA:project:account"
+        let ownerB = "userB:project:account"
+        try check(!InstalledPlugins.installedList(defaults: defaults, bundled: bundled).contains(autoDeduct) &&
+                  InstalledPlugins.install(autoDeduct, defaults: defaults, bundled: bundled) &&
+                  !InstalledPlugins.isAutoDeductEnabled(owner: ownerA, defaults: defaults),
+                  "auto deduct is optional and installing does not grant consent")
+        defaults.set(ownerA, forKey: InstalledPlugins.autoDeductOwnerKey)
+        try check(InstalledPlugins.isAutoDeductEnabled(owner: ownerA, defaults: defaults) &&
+                  !InstalledPlugins.isAutoDeductEnabled(owner: ownerB, defaults: defaults),
+                  "migrates legacy auto deduct owner without granting other accounts")
+        InstalledPlugins.setAutoDeductEnabled(owner: ownerB, enabled: true, defaults: defaults)
+        try check(InstalledPlugins.isAutoDeductEnabled(owner: ownerA, defaults: defaults) &&
+                  InstalledPlugins.isAutoDeductEnabled(owner: ownerB, defaults: defaults) &&
+                  defaults.string(forKey: InstalledPlugins.autoDeductOwnerKey) == nil,
+                  "stores multi-account auto deduct consent independently")
+        try check(InstalledPlugins.uninstall(autoDeduct.id, defaults: defaults, bundled: bundled) &&
+                  !InstalledPlugins.isAutoDeductEnabled(owner: ownerA, defaults: defaults) &&
+                  !InstalledPlugins.isAutoDeductEnabled(owner: ownerB, defaults: defaults),
+                  "uninstalling auto deduct clears all consent")
+        let bleOverride = bundled.first { $0.id == InstalledPlugins.bleIgnoreOccupiedID }!.manifest
+        try check(!InstalledPlugins.installedList(defaults: defaults, bundled: bundled).contains(bleOverride) &&
+                  InstalledPlugins.install(bleOverride, defaults: defaults, bundled: bundled) &&
+                  InstalledPlugins.installedList(defaults: defaults, bundled: bundled).contains(bleOverride) &&
+                  InstalledPlugins.uninstall(bleOverride.id, defaults: defaults, bundled: bundled) &&
+                  !InstalledPlugins.installedList(defaults: defaults, bundled: bundled).contains(bleOverride),
+                  "BLE occupied override is optional and follows install state")
         try check(RoomBindingPlugin.installed(in: defaults, bundled: bundled) == firstRoom &&
                   RoomBindingPlugin.effectiveRoom(in: defaults, bundled: bundled).isEmpty &&
                   InstalledPlugins.installedList(defaults: defaults, bundled: bundled).filter { $0.id == firstRoom.id } == [firstRoom],
@@ -250,5 +278,23 @@ struct PluginRegression {
         let emptyCatalog = try catalog([])
         let emptyRemote = try await PluginRepository.fetchCatalog { _, _ in emptyCatalog }
         try check(emptyRemote.isEmpty, "online catalog leaves an empty server list empty")
+
+        let sortedListings = PluginRepository.sortCatalogUninstalledFirst([
+            PluginListing(manifest: PluginManifest(id: "a", name: "A", author: "LinYu", version: "1.0.0", description: "d"), path: "packages/a-1.0.0.zip", sha256: String(repeating: "0", count: 64)),
+            PluginListing(manifest: PluginManifest(id: "b", name: "B", author: "LinYu", version: "1.0.0", description: "d"), path: "packages/b-1.0.0.zip", sha256: String(repeating: "0", count: 64)),
+            PluginListing(manifest: PluginManifest(id: "c", name: "C", author: "LinYu", version: "1.0.0", description: "d"), path: "packages/c-1.0.0.zip", sha256: String(repeating: "0", count: 64)),
+        ], installedIDs: ["a", "c"])
+        try check(sortedListings.map(\.id) == ["b", "a", "c"], "repository sorts uninstalled plugins before installed stably")
+
+        let renamedBle = PluginManifest(id: InstalledPlugins.bleIgnoreOccupiedID, name: "抢占开阀（开发中）", author: "yehu-imei",
+                                        version: "1.0.0", description: "新说明", details: "新详情", versionEpoch: 1,
+                                        apiVersion: 2, permissions: ["device.ble-ignore-occupied"], formatVersion: 2)
+        let oldBle = PluginManifest(id: InstalledPlugins.bleIgnoreOccupiedID, name: "忽略蓝牙占用", author: "yehu-imei",
+                                    version: "1.0.0", description: "旧说明", details: "旧详情", versionEpoch: 1,
+                                    apiVersion: 2, permissions: ["device.ble-ignore-occupied"], formatVersion: 2)
+        try check(PluginRepository.canSyncMetadata(oldBle, renamedBle) &&
+                  !PluginRepository.canSyncMetadata(oldBle, oldBle) &&
+                  PluginRepository.mergeMetadata(oldBle, renamedBle).name == "抢占开阀（开发中）",
+                  "metadata sync refreshes renamed plugin title and description at same version")
     }
 }

@@ -260,4 +260,123 @@ enum WidgetSharedStore {
         guard ["1", "2", "3", "4"].contains(slot) else { return nil }
         return directory?.appendingPathComponent("widget-selection-\(slot).json")
     }
+
+    private struct PendingControlRequest: Codable {
+        var url: String
+        var createdAt: Date
+    }
+
+    private static var pendingControlFileURL: URL? {
+        directory?.appendingPathComponent("widget-control-request.json")
+    }
+
+    /// 控制中心 SetValueIntent 唤起主程序前的兜底信箱（兼容冷启动及自签重签后在扩展进程先行执行 perform 的场景）。
+    static func writePendingControlURL(_ url: URL, now: Date = Date()) {
+        guard let fileURL = pendingControlFileURL,
+              let data = try? JSONEncoder().encode(PendingControlRequest(url: url.absoluteString, createdAt: now)) else { return }
+        try? data.write(to: fileURL, options: writeOptions)
+    }
+
+    static func clearPendingControlURL() {
+        guard let fileURL = pendingControlFileURL else { return }
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+
+    static func consumePendingControlURL(now: Date = Date(), maxAge: TimeInterval = 15) -> URL? {
+        guard let fileURL = pendingControlFileURL,
+              let data = try? Data(contentsOf: fileURL) else { return nil }
+        try? FileManager.default.removeItem(at: fileURL)
+        guard let pending = try? JSONDecoder().decode(PendingControlRequest.self, from: data),
+              abs(now.timeIntervalSince(pending.createdAt)) <= maxAge,
+              let url = URL(string: pending.url) else { return nil }
+        return url
+    }
+}
+
+struct WidgetControlState: Equatable {
+    var isOn: Bool
+    var title: String
+    var subtitle: String
+    var action: WidgetCommandKind
+    var targetDevice: WidgetDevice?
+}
+
+/// iOS 18+ 控制中心开关状态与动作判定（与桌面小组件、Android 快捷设置磁贴遵循同一安全边界）。
+enum WidgetControlPolicy {
+    static let kind = "com.hualala.linyu.control.water"
+
+    static func shortName(_ full: String) -> String {
+        let parts = full.trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: CharacterSet(charactersIn: " 　-"))
+            .filter { !$0.isEmpty }
+        return parts.last ?? full
+    }
+
+    static func resolve(_ snapshot: WidgetSnapshot, now: Date = Date()) -> WidgetControlState {
+        let staleBusy = snapshot.busy && now.timeIntervalSince(snapshot.date) > 30
+        if snapshot.owner.isEmpty {
+            return WidgetControlState(isOn: false, title: "一键开水", subtitle: snapshot.emptyTitle, action: .home, targetDevice: nil)
+        }
+        let running = snapshot.devices.filter(\.running)
+        if running.count >= 2 {
+            // 多台同时用水时不猜测关闭哪一台，引导回 App 首页明确操作
+            return WidgetControlState(isOn: true, title: "多台用水中", subtitle: "点按查看", action: .home, targetDevice: nil)
+        }
+        if let active = running.first {
+            let name = shortName(active.name.isEmpty ? "热水器" : active.name)
+            if staleBusy {
+                return WidgetControlState(isOn: true, title: "用水中", subtitle: "点此刷新", action: .refresh, targetDevice: active)
+            }
+            let sub = snapshot.busy ? (snapshot.message ?? "正在处理…") : name
+            return WidgetControlState(isOn: true, title: "用水中", subtitle: sub, action: .stop, targetDevice: active)
+        }
+        guard let last = snapshot.selected("") else {
+            return WidgetControlState(isOn: false, title: "一键开水", subtitle: "选择设备", action: .home, targetDevice: nil)
+        }
+        let name = shortName(last.name.isEmpty ? "热水器" : last.name)
+        if staleBusy {
+            return WidgetControlState(isOn: false, title: "一键开水", subtitle: "点此刷新", action: .refresh, targetDevice: last)
+        }
+        if snapshot.busy {
+            return WidgetControlState(isOn: false, title: "一键开水", subtitle: snapshot.message ?? "正在处理…", action: .home, targetDevice: last)
+        }
+        if last.occupied {
+            return WidgetControlState(isOn: false, title: "一键开水", subtitle: "占用中", action: .home, targetDevice: last)
+        }
+        return WidgetControlState(isOn: false, title: "一键开水", subtitle: name, action: .start, targetDevice: last)
+    }
+
+    /// 结合用户点击控制中心开关时的期望方向（requestedOn），避免面板缓存陈旧导致反向误操作：
+    /// - requestedOn == false（用户看到高亮去点关闭）：仅单笔进行中订单发 .stop；若订单已结束，只回首页不误开新单。
+    /// - requestedOn == true（用户看到未亮去点开启）：空闲可开或同设备已有单（主程序安全恢复）发 .start；绝不反手关阀。
+    static func commandURL(for snapshot: WidgetSnapshot, requestedOn: Bool?, now: Date = Date()) -> URL {
+        let live = resolve(snapshot, now: now)
+        guard let requestedOn else {
+            return WidgetCommand.url(live.action, snapshot: snapshot, device: live.targetDevice)
+        }
+        if requestedOn {
+            switch live.action {
+            case .start:
+                return WidgetCommand.url(.start, snapshot: snapshot, device: live.targetDevice)
+            case .stop:
+                if let active = live.targetDevice, snapshot.selected("")?.id == active.id {
+                    return WidgetCommand.url(.start, snapshot: snapshot, device: active)
+                }
+                return WidgetCommand.url(.home, snapshot: snapshot, device: nil)
+            case .refresh:
+                return WidgetCommand.url(.refresh, snapshot: snapshot, device: live.targetDevice)
+            default:
+                return WidgetCommand.url(.home, snapshot: snapshot, device: nil)
+            }
+        } else {
+            switch live.action {
+            case .stop:
+                return WidgetCommand.url(.stop, snapshot: snapshot, device: live.targetDevice)
+            case .refresh:
+                return WidgetCommand.url(.refresh, snapshot: snapshot, device: live.targetDevice)
+            default:
+                return WidgetCommand.url(.home, snapshot: snapshot, device: nil)
+            }
+        }
+    }
 }

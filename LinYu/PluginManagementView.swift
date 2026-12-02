@@ -10,6 +10,7 @@ struct PluginManagementView: View {
     let backgroundPluginInstalled: Bool
     let onInstall: (PluginManifest) -> Bool
     let onUninstall: (String) -> Bool
+    let onSyncMetadata: ([PluginListing]) -> Int
     let onMove: (String, String) -> Void
     let onDismiss: () -> Void
     let onMessage: (String) -> Void
@@ -384,13 +385,14 @@ struct PluginManagementView: View {
     }
 
     @ViewBuilder private var repositoryContent: some View {
+        let sortedCatalog = PluginRepository.sortCatalogUninstalledFirst(catalog, installedIDs: Set(installed.map(\.id)))
         if catalogFailed {
             emptyMessage("无法读取插件目录")
             retryCatalogButton
-        } else if catalog.isEmpty, !busy {
+        } else if sortedCatalog.isEmpty, !busy {
             emptyMessage("暂无可用插件")
         }
-        ForEach(catalog) { listing in
+        ForEach(sortedCatalog) { listing in
             repositoryCard(listing)
         }
     }
@@ -589,17 +591,22 @@ struct PluginManagementView: View {
             defer { request = nil }
             do {
                 try await loadCatalog()
+                let syncedCount = onSyncMetadata(catalog)
                 if reportUpdates {
                     let updateCount = installed.filter { availableUpdate(for: $0) != nil }.count
                     if installed.isEmpty {
                         onMessage("暂无已安装的插件")
-                    } else if updateCount == 0 {
-                        onMessage("插件均为最新版本")
-                    } else {
+                    } else if updateCount > 0 && syncedCount > 0 {
+                        onMessage("有 \(updateCount) 个插件可更新，已更新 \(syncedCount) 个插件信息")
+                    } else if updateCount > 0 {
                         onMessage("有 \(updateCount) 个插件可更新")
+                    } else if syncedCount > 0 {
+                        onMessage("已更新 \(syncedCount) 个插件信息")
+                    } else {
+                        onMessage("插件均为最新版本")
                     }
                 } else if reportRefresh {
-                    onMessage("插件仓库已刷新")
+                    onMessage(syncedCount > 0 ? "插件仓库已刷新，已更新 \(syncedCount) 个插件信息" : "插件仓库已刷新")
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -626,9 +633,12 @@ struct PluginManagementView: View {
                 return
             }
 
+            let selectedIDs = Set(plugins.map(\.id))
+            let syncedCount = onSyncMetadata(catalog.filter { selectedIDs.contains($0.manifest.id) })
             let updates = plugins.compactMap { availableUpdate(for: $0) }
             guard !updates.isEmpty else {
-                onMessage("所选插件均为最新版本")
+                if syncedCount > 0 && selecting { selection = nil }
+                onMessage(syncedCount > 0 ? "已更新 \(syncedCount) 个插件信息" : "所选插件均为最新版本")
                 return
             }
 

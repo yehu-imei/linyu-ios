@@ -325,8 +325,72 @@ struct LinYuWideWidget: Widget {
             .supportedFamilies([.systemMedium]).contentMarginsDisabled()
     }
 }
+@available(iOS 18.0, *)
+struct LinYuControlWaterIntent: SetValueIntent {
+    static var title: LocalizedStringResource = "一键开水"
+    static var openAppWhenRun: Bool = true
+
+    @Parameter(title: "开启")
+    var value: Bool
+
+    init() {}
+    init(value: Bool) { self.value = value }
+
+    func perform() async throws -> some IntentResult {
+        let snapshot = WidgetSharedStore.read()
+        let url = WidgetControlPolicy.commandURL(for: snapshot, requestedOn: value)
+        WidgetSharedStore.writePendingControlURL(url)
+        #if !LINYU_WIDGET_EXTENSION
+        await MainActor.run {
+            WidgetBridge.shared.receive(url)
+        }
+        #endif
+        return .result()
+    }
+}
+
+@available(iOS 18.0, *)
+struct LinYuControlProvider: ControlValueProvider {
+    var previewValue: WidgetControlState {
+        WidgetControlState(isOn: false, title: "一键开水", subtitle: "热水器", action: .home, targetDevice: nil)
+    }
+
+    func currentValue() async throws -> WidgetControlState {
+        WidgetControlPolicy.resolve(WidgetSharedStore.read())
+    }
+}
+
+@available(iOS 18.0, *)
+struct LinYuWaterControl: ControlWidget {
+    static let kind = WidgetControlPolicy.kind
+
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: Self.kind, provider: LinYuControlProvider()) { state in
+            ControlWidgetToggle(
+                state.title,
+                isOn: state.isOn,
+                action: LinYuControlWaterIntent()
+            ) { isOn in
+                Label(
+                    state.subtitle,
+                    systemImage: isOn ? "water.waves" : "drop.fill"
+                )
+            }
+            .tint(.cyan)
+        }
+        .displayName("一键开水")
+        .description("一键开启或关闭上次使用的设备")
+    }
+}
+
 #if LINYU_WIDGET_EXTENSION
 @main struct LinYuWidgets: WidgetBundle {
-    var body: some Widget { LinYuPanelWidget(); LinYuWideWidget() }
+    var body: some Widget {
+        LinYuPanelWidget()
+        LinYuWideWidget()
+        if #available(iOS 18.0, *) {
+            LinYuWaterControl()
+        }
+    }
 }
 #endif

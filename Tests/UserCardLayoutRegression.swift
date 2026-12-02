@@ -6,7 +6,7 @@ enum UserCardLayoutRegression {
         check(defaults.profile == [.account, .useCode, .boundRoom], "我的页面默认顺序包含绑定寝室的位置")
         check(defaults.settings == [.featureManagement, .pluginManagement, .background, .log, .about, .update],
               "设置页默认包含开关管理与插件管理，再是背景与日志")
-        check(defaults.features == [.notify, .trend, .keepScreenOn], "开关管理只包含通知、消费趋势与屏幕常亮")
+        check(defaults.features == [.notify, .trend, .keepScreenOn, .autoDeduct], "开关管理预留自动代扣位置")
         let moved = UserCardLayout.move(.account, to: .settings, in: defaults)
         check(moved.profile == [.useCode, .boundRoom] && moved.settings.last == .account, "移到设置放在末尾")
         let restored = UserCardLayout.restorePages(profileSaved: UserCardLayout.serialize(moved.profile),
@@ -21,11 +21,11 @@ enum UserCardLayoutRegression {
         check(broken.profile.prefix(2) == [.account, .log] && !broken.features.contains(.log), "旧版已移到我的卡片留在原页")
         let previous = UserCardLayout.restorePages(profileSaved: "account,log,useCode", settingsSaved: "background,about,notify,trend")
         check(previous.settings == [.background, .about, .featureManagement, .pluginManagement, .update] &&
-              previous.features == [.notify, .trend, .keepScreenOn], "旧设置只归组开关卡片，背景保留原位置")
+              previous.features == [.notify, .trend, .keepScreenOn, .autoDeduct], "旧设置只归组开关卡片，背景保留原位置")
         let previousGroup = UserCardLayout.restorePages(profileSaved: "account,useCode,boundRoom", settingsSaved: "about,featureManagement,update",
                                                         featuresSaved: "keepScreenOn,log,trend,background,notify")
         check(previousGroup.settings == [.about, .featureManagement, .pluginManagement, .log, .background, .update] &&
-              previousGroup.features == [.keepScreenOn, .trend, .notify], "旧组内背景和日志按相对顺序移到设置")
+              previousGroup.features == [.keepScreenOn, .trend, .notify, .autoDeduct], "旧组内背景和日志按相对顺序移到设置")
         let previousPlacement = UserCardLayout.restorePages(profileSaved: "account,log,useCode", settingsSaved: "background,about,featureManagement,update",
                                                             featuresSaved: "log,background,notify,trend,keepScreenOn")
         check(previousPlacement.profile.prefix(3) == [.account, .log, .useCode] &&

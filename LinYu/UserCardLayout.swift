@@ -7,6 +7,7 @@ enum UserCardType: String, CaseIterable {
     case notify
     case trend
     case keepScreenOn
+    case autoDeduct
     case background
     case boundRoom
     case update
@@ -23,6 +24,7 @@ enum UserCardType: String, CaseIterable {
         case .notify: return "通知"
         case .trend: return "消费趋势"
         case .keepScreenOn: return "屏幕常亮"
+        case .autoDeduct: return "自动代扣"
         case .background: return "背景装扮"
         case .boundRoom: return "绑定寝室"
         case .update: return "软件更新"
@@ -52,7 +54,7 @@ enum UserCardLayout {
     static let settingsDefaults: [UserCardType] = [
         .featureManagement, .pluginManagement, .background, .log, .about, .update,
     ]
-    static let featureDefaults: [UserCardType] = [.notify, .trend, .keepScreenOn]
+    static let featureDefaults: [UserCardType] = [.notify, .trend, .keepScreenOn, .autoDeduct]
 
     /// 保留已有分页和顺序，旧分组中的背景与日志移到设置。
     /// 空字符串表示用户已把开关全部移出，恢复时继续使用空分组。
@@ -62,7 +64,7 @@ enum UserCardLayout {
         let previousSettings = parse(settingsSaved).filter { !profile.contains($0) }
         let previousFeatures = featuresSaved.map(parse) ?? previousSettings
         let switches = previousFeatures.filter(featureDefaults.contains)
-        let features = unique(switches + (featuresSaved == nil ? featureDefaults : []))
+        var features = unique(switches + (featuresSaved == nil ? featureDefaults : []))
             .filter { !profile.contains($0) }
         var settings = unique(previousSettings.compactMap { card in
             if !features.contains(card) { return card }
@@ -85,6 +87,7 @@ enum UserCardLayout {
             let index = settings.firstIndex(of: group).map { $0 + 1 } ?? settings.endIndex
             settings.insert(.pluginManagement, at: index)
         }
+        if assigned.insert(.autoDeduct).inserted { features.append(.autoDeduct) }
         settings += featureDefaults.filter { assigned.insert($0).inserted }
         return Pages(profile: profile, settings: settings, features: features)
     }

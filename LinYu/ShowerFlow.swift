@@ -113,6 +113,9 @@ final class ShowerFlow: ObservableObject {
     @Published private(set) var errorKind: ShowerErrorKind = .other
     /// 306 之后要问用户「要不要改用蓝牙」
     @Published var bleConfirmDevice: DeviceInfo?
+    /// 蓝牙实测处于占用态且已装「忽略蓝牙占用」插件时，直接弹出二次确认框
+    @Published var forceReplaceConfirmDevice: DeviceInfo?
+    private var bleOccupiedSn: Set<String> = []
     /// 轻提示
     @Published var toast: String? {
         didSet { toastRevision = UUID() }
@@ -149,6 +152,7 @@ final class ShowerFlow: ObservableObject {
 
     private var timer: Timer?
     private let workScope = SessionWorkScope()
+    weak var deductService: DeductService?
     /// 关阀后要断开重连做结算，必须记住当时的 peripheral / central
     private var currentPeripheral: CBPeripheral?
     private var currentCentral: CBCentralManager?
@@ -248,6 +252,11 @@ final class ShowerFlow: ObservableObject {
     private func clearDeviceState(_ snCode: String) {
         guard workScope.isCurrent else { return }
         if let record = ActiveOrderStore.find(snCode), Prefs.startedAt(snCode) > 0 {
+            if let account = try? ProjectAuthRepository.defaultContext(),
+               record.authOwner == account.owner, record.projectId == account.projectId,
+               record.projectAccountId == account.accountId {
+                AutoDeductOrderStore.remember(owner: account.owner, orderNo: record.orderNo)
+            }
             completedNotificationTargets.append(DeviceNotificationTarget(accountKey: AppNotifications.accountKey,
                 snCode: snCode, orderNo: record.orderNo, startedAt: Prefs.startedAt(snCode)))
             completedNotificationTargets = Array(completedNotificationTargets.suffix(32))
@@ -302,9 +311,13 @@ final class ShowerFlow: ObservableObject {
     /// 对照 Android：活跃订单是**列表**，一个账号可以同时开着两台设备
     /// （比如边洗衣服边接水）。`activeOrder` 只表示「使用页当前显示哪一单」，
     /// 其它单继续留在 `ActiveOrderStore` 里，首页照样能看到、能恢复。
-    func open(device: DeviceInfo, peripheral: CBPeripheral?, central: CBCentralManager?) async {
+    func open(device: DeviceInfo, peripheral: CBPeripheral?, central: CBCentralManager?,
+              allowAutoDeduct: Bool = false, forceReplace: Bool = false) async {
         if SessionWork.generation == nil {
-            await workScope.run(fallback: ()) { await self.open(device: device, peripheral: peripheral, central: central) }
+            await workScope.run(fallback: ()) {
+                await self.open(device: device, peripheral: peripheral, central: central,
+                                allowAutoDeduct: allowAutoDeduct, forceReplace: forceReplace)
+            }
             return
         }
         guard let token = beginControl() else { return }
@@ -312,14 +325,16 @@ final class ShowerFlow: ObservableObject {
         errorMessage = nil
         openingOccupied = false
         defer { isStarting = false; openingText = ""; controlGate.finish(token) }
-        await performOpen(device: device, peripheral: peripheral, central: central, allowNewOrder: true)
+        await performOpen(device: device, peripheral: peripheral, central: central,
+                          allowNewOrder: true, allowAutoDeduct: allowAutoDeduct, forceReplace: forceReplace)
         if workScope.isCurrent, let message = errorMessage {
             AppNotifications.shared.openProblem(device: device.displayName, snCode: device.snCode ?? "",
                                                 reason: message, occupied: openingOccupied)
         }
     }
 
-    private func performOpen(device: DeviceInfo, peripheral: CBPeripheral?, central: CBCentralManager?, allowNewOrder: Bool) async {
+    private func performOpen(device: DeviceInfo, peripheral: CBPeripheral?, central: CBCentralManager?,
+                             allowNewOrder: Bool, allowAutoDeduct: Bool = false, forceReplace: Bool = false) async {
         guard workScope.isCurrent else { return }
 
         let sn = device.snCode ?? ""
@@ -332,16 +347,43 @@ final class ShowerFlow: ObservableObject {
             return
         }
 
-        // ① 服务端标记 ② 用户上次确认过这台要蓝牙
+        if allowNewOrder, allowAutoDeduct {
+            guard await autoDeductBeforeOpening(device, snCode: sn), workScope.isCurrent else { return }
+        }
+
+        // ① 服务端标记 ② 用户上次确认过这台要蓝牙 ③ 待确认蓝牙会话；绝不把 4G 云端表导向蓝牙强制关阀
         let authOwner = ProjectAuthContext.owner(userId: Session.shared.userId, projectId: Session.shared.projectId,
                                                   accountId: Session.shared.accountId)
         let awaitingConfirmation = BleRecoveryStore.candidate(owner: AppNotifications.accountKey, authOwner: authOwner,
                                                                snCode: sn) != nil
         if device.needsBluetoothControl || Prefs.isBleDevice(sn) || awaitingConfirmation {
-            await openBle(device, peripheral: peripheral, central: central, allowNewOrder: allowNewOrder)
+            await openBle(device, peripheral: peripheral, central: central,
+                          allowNewOrder: allowNewOrder, forceReplace: forceReplace)
+        } else if forceReplace {
+            errorMessage = "仅蓝牙水表支持强制结束当前用水"
         } else {
             await openCloud(device, allowNewOrder: allowNewOrder)
         }
+    }
+
+    private func autoDeductBeforeOpening(_ device: DeviceInfo, snCode: String) async -> Bool {
+        guard let deductService, let account = try? ProjectAuthRepository.defaultContext(),
+              InstalledPlugins.isInstalled(InstalledPlugins.autoDeductID),
+              ActiveOrderStore.all().isEmpty else { return true }
+        InstalledPlugins.ensureInstalledAutoDeductInitialized(owner: account.owner)
+        guard InstalledPlugins.isAutoDeductEnabled(owner: account.owner) else { return true }
+        // 代扣接口按登录默认项目工作。
+        guard (try? await ProjectAuthRepository.context(snCode: snCode, device: device)) == account,
+              workScope.isCurrent else { return true }
+
+        openingText = "正在核对未支付账单…"
+        let result = await deductService.autoDeductUnpaid(owner: account.owner) {
+            self.workScope.isCurrent && InstalledPlugins.isInstalled(InstalledPlugins.autoDeductID) &&
+                InstalledPlugins.isAutoDeductEnabled(owner: account.owner)
+        }
+        guard workScope.isCurrent else { return false }
+        if let message = result.message { toast = message }
+        return result.canOpen
     }
 
     /// 用户在「尝试蓝牙开启？」里点了确认
@@ -355,6 +397,19 @@ final class ShowerFlow: ObservableObject {
 
     func dismissBleConfirm() {
         bleConfirmDevice = nil
+    }
+
+    func confirmForceReplace() async {
+        guard workScope.isCurrent else { return }
+        guard let device = forceReplaceConfirmDevice else { return }
+        forceReplaceConfirmDevice = nil
+        let sn = device.snCode ?? ""
+        await open(device: device, peripheral: cachedPeripheral(sn), central: cachedCentral(),
+                   allowAutoDeduct: true, forceReplace: true)
+    }
+
+    func dismissForceReplace() {
+        forceReplaceConfirmDevice = nil
     }
 
     func clearError() {
@@ -455,7 +510,8 @@ final class ShowerFlow: ObservableObject {
 
     // MARK: 蓝牙通道
 
-    private func openBle(_ device: DeviceInfo, peripheral: CBPeripheral?, central: CBCentralManager?, allowNewOrder: Bool) async {
+    private func openBle(_ device: DeviceInfo, peripheral: CBPeripheral?, central: CBCentralManager?,
+                         allowNewOrder: Bool, forceReplace: Bool = false) async {
         guard let peripheral, let central else {
             errorMessage = "未找到设备，请重新扫描"
             return
@@ -487,7 +543,7 @@ final class ShowerFlow: ObservableObject {
 
         // 2. 读状态
         openingText = "正在读取设备状态…"
-        guard let st = await ble.query() else {
+        guard var st = await ble.query() else {
             ble.disconnect()
             errorMessage = "设备无响应（状态帧读取失败），请靠近设备后重试"
             return
@@ -505,33 +561,78 @@ final class ShowerFlow: ObservableObject {
         }
 
         let candidate = BleRecoveryStore.candidate(owner: AppNotifications.accountKey, authOwner: project.owner, snCode: sn)
-        if st.isIdle, candidate != nil { BleRecoveryStore.remove(snCode: sn) }
-        if st.hasPendingSettle, candidate != nil {
+        if st.isIdle, let candidate {
+            if !candidate.consumeDate.isEmpty {
+                AppLog.shared.i("蓝牙待确认订单回空闲，补报失败释放预扣：sn=\(sn)")
+                await reportFailConsumeDate(candidate.consumeDate, project: project)
+            }
+            BleRecoveryStore.remove(snCode: sn)
+        }
+        if st.hasPendingSettle, candidate != nil, !forceReplace {
             ble.disconnect()
-            errorMessage = "开启状态未确认，请在官方 App 核对原订单"
+            if InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) {
+                Prefs.markBleDevice(sn)
+                bleOccupiedSn.insert(sn)
+                deviceOwner[sn] = false
+                forceReplaceConfirmDevice = device
+            } else {
+                errorMessage = "开启状态未确认，请在官方 App 核对原订单"
+            }
             return
         }
 
-        if st.hasPendingSettle {
+        func queryWithRetry() async -> DeviceState? {
+            for qAttempt in 1...3 {
+                guard workScope.isCurrent else { return nil }
+                if let q = await ble.query(timeout: 4),
+                   !q.mac.isEmpty,
+                   q.mac.caseInsensitiveCompare(expectMac) == .orderedSame {
+                    return q
+                }
+                if qAttempt < 3 { try? await Task.sleep(nanoseconds: 600_000_000) }
+            }
+            return nil
+        }
+
+        func reconnectAndQuery(waitForValveClose: Bool) async -> DeviceState? {
+            ble.disconnect()
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            var latest: DeviceState?
+            for _ in 1...3 {
+                guard workScope.isCurrent else { return nil }
+                if await ble.connect(peripheral: peripheral, using: central) {
+                    connectedBleSn = sn
+                    if let next = await queryWithRetry() {
+                        latest = next
+                        if waitForValveClose, next.state == 1 {
+                            for _ in 1...4 {
+                                try? await Task.sleep(nanoseconds: 600_000_000)
+                                guard workScope.isCurrent else { return nil }
+                                guard let again = await ble.query(timeout: 4),
+                                      again.mac.caseInsensitiveCompare(expectMac) == .orderedSame else { continue }
+                                latest = again
+                                if again.state != 1 { return again }
+                            }
+                        }
+                        return latest
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+            return latest
+        }
+
+        if st.hasPendingSettle, !forceReplace {
             let record = ActiveOrderStore.find(sn)
-            if let record {
+            if let record, !record.orderNo.isEmpty {
                 let observed = await CloudShower.queryOrderNo(snCode: sn, project: project)
                 guard workScope.isCurrent else { return }
-                guard !record.orderNo.isEmpty, observed == record.orderNo else {
+                guard BleSettlementCleanup.canSettlePendingOrder(localOrderNo: record.orderNo, serverOrderNo: observed) else {
                     ble.disconnect()
                     errorMessage = "无法确认设备上的原账单，请在官方 App 核对"
                     return
                 }
-                let startedAt = Prefs.startedAt(sn)
-                let elapsed = startedAt > 0 ? Int((Int64(Date().timeIntervalSince1970 * 1000) - startedAt) / 1000) : 0
-                _ = recordClosedOrder(snCode: sn, orderNo: record.orderNo, startedAt: startedAt,
-                    deviceName: record.deviceName, elapsed: elapsed, project: project)
             }
-            // state=3/6：设备**已关阀但有遗留未结算记录**（上一笔结算失败留下的）。
-            //
-            // 官方 App 此时走 confirmValveClosed(collect=true) 补结算：0x85 采集 → 上传 →
-            // 0x86 写回，清掉记录后设备回到空闲。**不处理的话这台设备永远开不了阀** ——
-            // 以前这里直接报「请先用安卓端结清」，那是拿 iOS 的缺功能去要求用户。
             openingText = "正在结清上一笔遗留账单…"
             AppLog.shared.i("蓝牙设备有遗留未结算数据（state=\(st.state)），先补结算")
             let settled = await settlePendingRecords(
@@ -553,34 +654,64 @@ final class ShowerFlow: ObservableObject {
                 errorMessage = "账单已结清，设备清理未确认，请靠近后重试"
                 return
             }
-            if record != nil { markFinished(sn) }
+            bleOccupiedSn.remove(sn)
+            if let record {
+                let startedAt = Prefs.startedAt(sn)
+                let elapsed = startedAt > 0 ? Int((Int64(Date().timeIntervalSince1970 * 1000) - startedAt) / 1000) : 0
+                let pending = recordClosedOrder(snCode: sn, orderNo: record.orderNo, startedAt: startedAt,
+                    deviceName: record.deviceName, elapsed: elapsed, project: project)
+                if let amount = settled.amount, amount.isFinite, amount > 0 {
+                    Prefs.recordConsume(sn, amount: amount, atMs: pending.consumptionTime)
+                    PendingSettlementStore.clear(pending)
+                }
+                markFinished(sn)
+                settlementRevision += 1
+                billSourceRevision += 1
+            }
             if !allowNewOrder {
-                toast = "设备已关闭，遗留账单已结清"
+                if let amount = settled.amount, amount.isFinite, amount > 0 {
+                    toast = "设备已关闭，本次消费 \(MoneyFormat.withSymbol(amount))"
+                } else {
+                    toast = "设备已关闭，遗留账单已结清"
+                }
                 return
             }
-            // 补结算已清掉设备记录（state 回 0）。断开连接，让用户重新点一次开阀——
-            // 重开阀需要一次全新的连接（设备只在新连接里给出可用的会话参数）。
             openingText = ""
             toast = "上笔账单已结清，请重新开启"
             return
         }
-        guard st.isIdle else {
-            // 本地有这台设备的活跃订单 → 是「恢复」场景：上一次没关干净 / App 被杀过，
-            // 设备其实在为自己出水。别当成「别人在用」报错，直接沿用当前连接进入
-            // 使用页——只有保留这条连接，用户才能关阀。
+        if !st.isIdle {
             let rec = ActiveOrderStore.find(sn)
             let expected = candidate?.orderNo ?? rec?.orderNo ?? ""
-            if !expected.isEmpty {
-                let ownedOrderNo = await CloudShower.queryOrderNo(snCode: sn, project: project)
-                guard workScope.isCurrent else { return }
-                let confirmed = candidate.map { $0.canConfirmOpen(project: project, serverOrderNo: ownedOrderNo) }
-                    ?? (ownedOrderNo == expected)
-                guard confirmed else {
-                    ble.disconnect()
-                    errorMessage = "无法确认设备仍是原订单，请在官方 App 核对"
-                    return
+            let localOwnedRecord = rec != nil && (rec?.authOwner == nil || rec?.authOwner == project.owner) && Prefs.startedAt(sn) > 0
+            if !forceReplace, !st.hasPendingSettle, (!expected.isEmpty || localOwnedRecord) {
+                if !expected.isEmpty {
+                    let ownedOrderNo = await CloudShower.queryOrderNo(snCode: sn, project: project)
+                    guard workScope.isCurrent else { return }
+                    if !ownedOrderNo.isEmpty {
+                        let confirmed = candidate.map { $0.canConfirmOpen(project: project, serverOrderNo: ownedOrderNo) }
+                            ?? (ownedOrderNo == expected)
+                        guard confirmed else {
+                            ble.disconnect()
+                            errorMessage = "无法确认设备仍是原订单，请在官方 App 核对"
+                            return
+                        }
+                    } else if candidate != nil {
+                        ble.disconnect()
+                        if InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) {
+                            Prefs.markBleDevice(sn)
+                            bleOccupiedSn.insert(sn)
+                            deviceOwner[sn] = false
+                            forceReplaceConfirmDevice = device
+                        } else {
+                            errorMessage = "无法确认设备仍是原订单，请在官方 App 核对"
+                        }
+                        return
+                    }
                 }
                 AppLog.shared.i("蓝牙设备已在用水（state=\(st.state)），判定为恢复，直接进入使用页")
+                bleOccupiedSn.remove(sn)
+                deviceOwner[sn] = true
                 let recovery = candidate ?? BleRecoveryStore.read(owner: AppNotifications.accountKey, snCode: sn,
                     orderNo: rec?.orderNo ?? "", startedAt: Prefs.startedAt(sn))
                 if let candidate {
@@ -606,11 +737,96 @@ final class ShowerFlow: ObservableObject {
                 startTimer()
                 return
             }
-            ble.disconnect()
-            openingOccupied = true
-            errorMessage = "设备当前不可用，请稍后重试"
-            return
+            if allowNewOrder, forceReplace {
+                guard InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) else {
+                    ble.disconnect()
+                    errorMessage = "请先在插件管理里安装「抢占开阀（开发中）」，再结束当前用水"
+                    return
+                }
+                if !st.hasPendingSettle {
+                    openingText = "正在关闭当前用水阀门…"
+                    AppLog.shared.w("蓝牙强制换单：设备 state=\(st.state)，先发 0x22 结束当前用水")
+                    let closed = await ble.closeValve()
+                    guard workScope.isCurrent else { return }
+                    guard closed.waterStopped else {
+                        ble.disconnect()
+                        errorMessage = "未能结束当前用水，请靠近设备重试"
+                        return
+                    }
+                    openingText = "正在确认设备关阀状态…"
+                    guard let afterClose = await reconnectAndQuery(waitForValveClose: true) else {
+                        ble.disconnect()
+                        errorMessage = "已结束当前用水，但重连设备无响应，请稍后重试"
+                        return
+                    }
+                    st = afterClose
+                    AppLog.shared.i("蓝牙强制换单：关阀重连后设备 state=\(st.state)")
+                }
+                var uploadedPendingRecord = false
+                if st.hasPendingSettle {
+                    openingText = "正在清理设备上一笔记录…"
+                    AppLog.shared.i("蓝牙强制换单：关阀后设备处于待结算态（state=\(st.state)），执行采集清理")
+                    let settled = await settlePendingRecords(
+                        expectedMac: st.mac,
+                        protocolType: st.protocolType,
+                        randomNumber: st.randomNumber,
+                        deviceName: device.displayName,
+                        orderNo: "",
+                        consumeDate: "",
+                        project: project
+                    )
+                    guard workScope.isCurrent else { return }
+                    guard settled.uploadAccepted else {
+                        ble.disconnect()
+                        errorMessage = "已关闭阀门，但清理设备上一笔记录失败，请稍后重试"
+                        return
+                    }
+                    uploadedPendingRecord = true
+                    guard settled.recordCleared else {
+                        ble.disconnect()
+                        errorMessage = "已关闭阀门并上传记录，但设备清理未确认，请靠近后重试"
+                        return
+                    }
+                    openingText = "正在重新连接设备…"
+                    guard let afterSettle = await reconnectAndQuery(waitForValveClose: false) else {
+                        ble.disconnect()
+                        errorMessage = "已结束当前用水并结清记录，但重新连接失败，请再次点击开始"
+                        return
+                    }
+                    st = afterSettle
+                    AppLog.shared.i("蓝牙强制换单：清理记录重连后设备 state=\(st.state)")
+                }
+                guard st.isIdle else {
+                    ble.disconnect()
+                    errorMessage = st.state == 1
+                        ? "已发送关阀指令，但阀门仍在开启状态（可能处于设备保护期），请稍后重试"
+                        : "已发送关阀指令，但设备尚未回到空闲（状态码 \(st.state)），请稍后重试"
+                    return
+                }
+                if let candidate {
+                    if !uploadedPendingRecord, !candidate.consumeDate.isEmpty {
+                        await reportFailConsumeDate(candidate.consumeDate, project: project)
+                    }
+                    BleRecoveryStore.remove(snCode: sn)
+                }
+                bleOccupiedSn.remove(sn)
+                deviceOwner[sn] = true
+                AppLog.shared.w("蓝牙强制换单：设备已确认空闲（state=0），开始正常开阀")
+            } else {
+                ble.disconnect()
+                Prefs.markBleDevice(sn)
+                bleOccupiedSn.insert(sn)
+                deviceOwner[sn] = false
+                if InstalledPlugins.isInstalled(InstalledPlugins.bleIgnoreOccupiedID) {
+                    forceReplaceConfirmDevice = device
+                } else {
+                    openingOccupied = true
+                    errorMessage = "设备当前不可用，请稍后重试"
+                }
+                return
+            }
         }
+        bleOccupiedSn.remove(sn)
 
         if let record = ActiveOrderStore.find(sn) {
             let startedAt = Prefs.startedAt(sn)
@@ -625,11 +841,15 @@ final class ShowerFlow: ObservableObject {
             return
         }
 
+        func failMsg(_ reason: String) -> String {
+            forceReplace ? "已结束当前用水，但本次开启失败：\(reason)" : reason
+        }
+
         // 3. 向云端申请费率包
         openingText = "正在向云端申请费率…"
         guard let deviceId = device.deviceId.map(String.init) else {
             ble.disconnect()
-            errorMessage = "设备信息不完整，请刷新"
+            errorMessage = failMsg("设备信息不完整，请刷新")
             return
         }
         let xfModel = "0"
@@ -643,7 +863,7 @@ final class ShowerFlow: ObservableObject {
             randomNumber: st.randomNumber
         ) else {
             ble.disconnect()
-            errorMessage = "设备验证失败，请重新登录"
+            errorMessage = failMsg("设备验证失败，请重新登录")
             return
         }
 
@@ -655,7 +875,7 @@ final class ShowerFlow: ObservableObject {
                 project: project, tag: "rateOrder")
         } catch {
             ble.disconnect()
-            errorMessage = "申请费率失败：\(LoginFeedback.message(error))"
+            errorMessage = failMsg("申请费率失败：\(LoginFeedback.message(error))")
             return
         }
 
@@ -665,7 +885,7 @@ final class ShowerFlow: ObservableObject {
             rateResp = try ApiClient.decode(BluetoothRateOrderData.self, from: rateData, path: "bluetoothRateOrder")
         } catch {
             ble.disconnect()
-            errorMessage = "获取计费信息失败，请重试"
+            errorMessage = failMsg("获取计费信息失败，请重试")
             return
         }
 
@@ -674,15 +894,16 @@ final class ShowerFlow: ObservableObject {
               !downBytes.isEmpty
         else {
             ble.disconnect()
-            errorMessage = rateResp.displayMessage ?? "获取计费信息失败，请重试"
+            errorMessage = failMsg(rateResp.displayMessage ?? "获取计费信息失败，请重试")
             return
         }
         AppLog.shared.i("云端下发费率包 \(downBytes.count)B")
 
+        let resolvedOrderNo = rateResp.data?.resolvedOrderNo ?? ""
         // 先保留开阀候选。回执丢失时保留线索，仍不将设备标记为正在使用。
         let pendingStart = Int64(Date().timeIntervalSince1970 * 1000)
         BleRecoveryStore.save(BleRecoveryRecord(owner: AppNotifications.accountKey, snCode: sn,
-            orderNo: rateResp.data?.orderNo ?? "", startedAt: pendingStart,
+            orderNo: resolvedOrderNo, startedAt: pendingStart,
             protocolType: st.protocolType, randomNumber: st.randomNumber, consumeDate: rateResp.data?.consumeDate ?? "",
             awaitingOpenConfirmation: true, projectId: project.projectId, accountId: project.accountId,
             authOwner: project.owner))
@@ -702,7 +923,7 @@ final class ShowerFlow: ObservableObject {
         activeOrder = ActiveOrder(
             device: device,
             snCode: sn,
-            orderNo: rateResp.data?.orderNo ?? "",
+            orderNo: resolvedOrderNo,
             consumeDate: rateResp.data?.consumeDate ?? "",
             protocolType: st.protocolType,
             randomNumber: st.randomNumber,
@@ -713,7 +934,7 @@ final class ShowerFlow: ObservableObject {
             autoDisConSec: 0
         )
         startTimer()
-        AppLog.shared.i("✅ 蓝牙开阀成功 orderNo=\(rateResp.data?.orderNo ?? "")")
+        AppLog.shared.i("✅ 蓝牙开阀成功 orderNo=\(resolvedOrderNo)")
     }
 
     // MARK: - 关阀
@@ -808,15 +1029,64 @@ final class ShowerFlow: ObservableObject {
         }
     }
 
+    /// 首页详情弹窗直接结束蓝牙用水（对照 Android `MainViewModel.stopDeviceFromHome`）
+    func stopBleFromHome(device: DeviceInfo, peripheral: CBPeripheral?, central: CBCentralManager?) async {
+        if SessionWork.generation == nil {
+            await workScope.run(fallback: ()) {
+                await self.stopBleFromHome(device: device, peripheral: peripheral, central: central)
+            }
+            return
+        }
+        let sn = device.snCode ?? ""
+        guard !sn.isEmpty else { return }
+        if activeOrder?.snCode == sn {
+            await close()
+            return
+        }
+        guard let record = ActiveOrderStore.find(sn) else {
+            toast = "原订单已结束"
+            return
+        }
+        guard let token = beginControl() else { return }
+        defer { controlGate.finish(token) }
+        guard let project = try? await ProjectAuthRepository.context(snCode: sn, device: device),
+              workScope.isCurrent,
+              record.authOwner == nil || record.authOwner == project.owner else {
+            toast = "订单状态已变化，请刷新"
+            return
+        }
+        let startedAt = Prefs.startedAt(sn)
+        let recovery = BleRecoveryStore.read(owner: AppNotifications.accountKey, snCode: sn,
+                                             orderNo: record.orderNo, startedAt: startedAt)
+        if let peripheral { currentPeripheral = peripheral }
+        if let central { currentCentral = central }
+        let tempOrder = ActiveOrder(
+            device: device,
+            snCode: sn,
+            orderNo: record.orderNo,
+            consumeDate: recovery?.consumeDate ?? "",
+            protocolType: recovery?.protocolType ?? "",
+            randomNumber: recovery?.randomNumber ?? "",
+            startedAt: startDate(sn),
+            preDeductMoney: record.preDeduct,
+            channel: .ble,
+            project: project,
+            autoDisConSec: 0
+        )
+        await performClose(tempOrder)
+    }
+
     private func closeBle(_ order: ActiveOrder, elapsed: Int, automatic: Bool) async {
         // 当前使用页可能是 A，但最近一次连接尝试指向 B。写关阀前必须核对目标。
         let needsReconnect = connectedBleSn != order.snCode || ble.phase != .ready
         if needsReconnect {
             confirmedBleStart = nil
-            guard let peripheral = cachedPeripheral(order.snCode), let central = cachedCentral(),
+            let targetPeripheral = (connectedBleSn == order.snCode ? currentPeripheral : nil) ?? cachedPeripheral(order.snCode)
+            let targetCentral = currentCentral ?? cachedCentral()
+            guard let peripheral = targetPeripheral, let central = targetCentral,
                   await ble.connect(peripheral: peripheral, using: central) else {
                 toast = "请靠近目标设备，扫描后重试关闭"
-                startTimer()
+                if activeOrder?.snCode == order.snCode { startTimer() }
                 return
             }
             currentPeripheral = peripheral
@@ -828,19 +1098,32 @@ final class ShowerFlow: ObservableObject {
               !state.mac.isEmpty,
               state.mac.uppercased() == order.device.connectMac.uppercased() else {
             toast = "无法确认目标设备，请重新扫描后重试"
-            startTimer()
+            if activeOrder?.snCode == order.snCode { startTimer() }
             return
         }
         guard workScope.isCurrent else { return }
         let confirmedConnection = confirmedBleStart == Prefs.startedAt(order.snCode) && Prefs.startedAt(order.snCode) > 0
         if !state.isIdle, !state.hasPendingSettle {
             if !confirmedConnection {
-                guard let project = order.project, !order.orderNo.isEmpty,
-                      await CloudShower.queryOrderNo(snCode: order.snCode, project: project) == order.orderNo,
-                      workScope.isCurrent else {
+                if !order.orderNo.isEmpty {
+                    let serverOrderNo = order.project != nil
+                        ? await CloudShower.queryOrderNo(snCode: order.snCode, project: order.project)
+                        : ""
+                    guard workScope.isCurrent else { return }
+                    if !serverOrderNo.isEmpty && serverOrderNo != order.orderNo {
+                        ble.disconnect()
+                        toast = "无法确认设备仍是原订单，请在官方 App 核对"
+                        if activeOrder?.snCode == order.snCode { startTimer() }
+                        return
+                    }
+                }
+                let localRecord = ActiveOrderStore.find(order.snCode)
+                guard localRecord != nil,
+                      localRecord?.authOwner == nil || localRecord?.authOwner == order.project?.owner,
+                      Prefs.startedAt(order.snCode) > 0 else {
                     ble.disconnect()
                     toast = "无法确认设备仍是原订单，请在官方 App 核对"
-                    startTimer()
+                    if activeOrder?.snCode == order.snCode { startTimer() }
                     return
                 }
             }
@@ -851,19 +1134,22 @@ final class ShowerFlow: ObservableObject {
                     reason: "关闭未确认，请靠近设备重试")
                 toast = "关闭未确认，请靠近设备重试"
                 AppLog.shared.w("蓝牙关阀未确认，保留使用页以便重试")
-                startTimer()
+                if activeOrder?.snCode == order.snCode { startTimer() }
                 return
             }
         }
 
         // 水已关：立刻退出使用页，剩下的结算在后台做
         let pending = recordClosedOrder(order, elapsed: elapsed)
-        activeOrder = nil
+        if activeOrder?.snCode == order.snCode { activeOrder = nil }
+        else { markFinished(order.snCode) }
         didFireAutoClose = false
         toast = "热水器已关闭"
         // 界面已退出使用页，但控制锁继续覆盖重连、采集、上传、写回。
         // 新设备不能在这段时间复用同一个 BleSession。
-        if state.isIdle || (!confirmedConnection && state.hasPendingSettle) {
+        // 设备若已处于 state=3/6（超时自停留有待结算记录），也必须走 settleBle 采集上传并 0x86 释放设备，
+        // 避免留下 state=3 阻塞后续使用。
+        if state.isIdle {
             ble.disconnect()
             connectedBleSn = nil
             confirmedBleStart = nil
@@ -1165,18 +1451,23 @@ final class ShowerFlow: ObservableObject {
         }
     }
 
-    /// 结算失败时向服务端上报作废（蓝牙通道必须做：没有服务端兜底）
+    /// 结算失败或待确认费率未写入硬件时向服务端上报作废（蓝牙通道必须做：没有服务端兜底）
     private func reportFail(_ order: ActiveOrder) async {
-        guard workScope.isCurrent, let project = order.project, ProjectAuthRepository.isCurrent(project) else { return }
-        guard !order.consumeDate.isEmpty else { return }
+        guard let project = order.project else { return }
+        await reportFailConsumeDate(order.consumeDate, project: project)
+    }
+
+    private func reportFailConsumeDate(_ consumeDate: String, project: ProjectAuthContext) async {
+        guard workScope.isCurrent, ProjectAuthRepository.isCurrent(project) else { return }
+        guard !consumeDate.isEmpty else { return }
         guard let sig = BleSign.signFail(
             loginCode: Session.shared.loginCode,
             telephone: Session.shared.telephone,
-            consumeDate: order.consumeDate
+            consumeDate: consumeDate
         ) else { return }
         do {
             _ = try await ApiClient.post("/order/upload/bluetooth/fail", form: [
-                "consumeDate": order.consumeDate,
+                "consumeDate": consumeDate,
                 "signature": sig,
             ], project: project, tag: "fail")
             AppLog.shared.i("已上报失败订单（作废）")
@@ -1700,7 +1991,9 @@ final class ShowerFlow: ObservableObject {
         guard let hasOrder = q.deviceInUse else { return }
         guard hasOrder else {
             ActiveOrderStore.confirmIdle(snCode)
-            deviceOwner[snCode] = true
+            if !bleOccupiedSn.contains(snCode) {
+                deviceOwner[snCode] = true
+            }
             return
         }
 
@@ -1713,6 +2006,7 @@ final class ShowerFlow: ObservableObject {
             return
         }
 
+        bleOccupiedSn.remove(snCode)
         deviceOwner[snCode] = true
 
         // 只有自己的订单才记进活跃订单；别人的记进去会导致
@@ -1788,6 +2082,8 @@ final class ShowerFlow: ObservableObject {
         lastConsumeYuan = nil
         errorMessage = nil
         bleConfirmDevice = nil
+        forceReplaceConfirmDevice = nil
+        bleOccupiedSn.removeAll()
         autoClose = nil
         isStarting = false
         isStopping = false
