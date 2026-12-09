@@ -25,6 +25,7 @@ targets:
       - path: LinYu/linyu_bundled_plugins.json
         buildPhase: resources
       - path: WidgetShared
+      - path: WidgetExtension/Assets.xcassets
       - path: WidgetExtension/LinYuWidgets.swift
       - path: LinYu
         excludes:

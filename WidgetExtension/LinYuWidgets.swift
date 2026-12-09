@@ -373,10 +373,10 @@ struct LinYuWaterControl: ControlWidget {
             ) { isOn in
                 Label(
                     state.subtitle,
-                    systemImage: isOn ? "water.waves" : "drop.fill"
+                    image: isOn ? "qs_water_active" : "qs_water"
                 )
             }
-            .tint(.cyan)
+            .tint(.blue)
         }
         .displayName("一键开水")
         .description("一键开启或关闭上次使用的设备")

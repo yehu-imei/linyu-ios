@@ -176,7 +176,14 @@ final class BLEScanner: NSObject, ObservableObject {
     private var peripherals: [UUID: CBPeripheral] = [:]
     /// 是否已经自动开过一次扫描——避免用户手动停止后，蓝牙状态变化又把它拉起来
     private var didAutoStart = false
+    /// 蓝牙尚未就绪时用户/页面已请求过扫描，待 poweredOn 到达立即补扫
+    private var pendingStart = false
     private var scanTimer: Timer?
+
+    /// 当前列表里是否已经发现水表设备（忽略宿舍里的耳机、手表等无关外设）
+    var hasWaterMeters: Bool {
+        devices.contains { $0.parsedSnCode != nil }
+    }
 
     // MARK: - 连接与服务检查（只读，不发任何命令）
 
@@ -461,16 +468,22 @@ final class BLEScanner: NSObject, ObservableObject {
         byId.removeAll()
         callbackCount = 0
 
-        guard let central else { return }
+        guard let central else {
+            pendingStart = true
+            return
+        }
         if central.state == .poweredOn {
+            pendingStart = false
             beginScan(central)
             scheduleAutoStop()
         } else {
+            pendingStart = true
             stateText = "等待蓝牙就绪（当前：\(describe(central.state))）"
         }
     }
 
     func stop() {
+        pendingStart = false
         scanTimer?.invalidate()
         scanTimer = nil
         scanID = nil
@@ -546,8 +559,9 @@ extension BLEScanner: CBCentralManagerDelegate {
         stateText = describe(central.state)
         // 进页面自动扫一次：这个页面的用途就是"到了澡堂立刻看数据"，
         // 多一步点击反而容易让人忘了点。只自动一次，之后完全由用户控制。
-        if central.state == .poweredOn && !didAutoStart {
+        if central.state == .poweredOn && (!didAutoStart || pendingStart) {
             didAutoStart = true
+            pendingStart = false
             beginScan(central)
             scheduleAutoStop()
         }
@@ -620,7 +634,7 @@ extension BLEScanner: CBCentralManagerDelegate {
 
         let item = DiscoveredPeripheral(
             id: peripheral.identifier,
-            name: peripheral.name ?? localName ?? "(无名称)",
+            name: localName ?? peripheral.name ?? "(无名称)",
             rssi: rssiValue == 127 ? 0 : rssiValue,
             serviceUUIDs: serviceUUIDs,
             manufacturerData: manufacturer,

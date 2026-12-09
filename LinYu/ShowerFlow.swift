@@ -1,6 +1,7 @@
 import Combine
 import CoreBluetooth
 import Foundation
+import UIKit
 
 /// 一次用水的本地记录
 struct ActiveOrder {
@@ -1144,7 +1145,7 @@ final class ShowerFlow: ObservableObject {
         if activeOrder?.snCode == order.snCode { activeOrder = nil }
         else { markFinished(order.snCode) }
         didFireAutoClose = false
-        toast = "热水器已关闭"
+        toast = state.isIdle ? "热水器已关闭" : "阀门已关闭，正在结清设备记录…"
         // 界面已退出使用页，但控制锁继续覆盖重连、采集、上传、写回。
         // 新设备不能在这段时间复用同一个 BleSession。
         // 设备若已处于 state=3/6（超时自停留有待结算记录），也必须走 settleBle 采集上传并 0x86 释放设备，
@@ -1172,12 +1173,26 @@ final class ShowerFlow: ObservableObject {
     private func settleBle(_ order: ActiveOrder, pending: PendingSettlement, autoClosed: Bool = false) async {
         guard workScope.isCurrent else { return }
 
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "LinYuBleSettle") {
+            let expired = bgTask
+            bgTask = .invalid
+            if expired != .invalid {
+                UIApplication.shared.endBackgroundTask(expired)
+            }
+        }
+
         defer {
             ble.disconnect()
             connectedBleSn = nil
             confirmedBleStart = nil
             currentPeripheral = nil
             currentCentral = nil
+            if bgTask != .invalid {
+                let ended = bgTask
+                bgTask = .invalid
+                UIApplication.shared.endBackgroundTask(ended)
+            }
         }
 
         guard let p = currentPeripheral, let central = currentCentral else {
@@ -1185,9 +1200,9 @@ final class ShowerFlow: ObservableObject {
             return
         }
 
-        // ② 断开 → 重连
+        // ② 断开 → 冷却 → 重连（给设备从关阀落稳到待结算态留出窗口）
         ble.disconnect()
-        // 对齐 Android：无固定等待。BleSession 等旧连接终止事件后即可重连。
+        try? await Task.sleep(nanoseconds: 600_000_000)
         guard workScope.isCurrent else { return }
 
         var reconnected = await ble.connect(peripheral: p, using: central)
@@ -1202,21 +1217,28 @@ final class ShowerFlow: ObservableObject {
             return
         }
 
-        // ③ 重新读状态 —— 要拿**新的** randomNumber / protocolType
-        var st: DeviceState?
-        for attempt in 1 ... 3 {
-            guard workScope.isCurrent else { return }
-            st = await ble.query(timeout: 4)
-            if st != nil { break }
-            AppLog.shared.w("第 \(attempt) 次 0x23 无应答，600ms 后重试")
-            if attempt < 3 { try? await Task.sleep(nanoseconds: 600_000_000) }
-        }
+        // ③ 重新读状态 —— 等设备从 state=1 落稳到待结算态并拿新 randomNumber / protocolType
+        let st = await BleSettlementCleanup.waitForSettleState(
+            isCurrent: { self.workScope.isCurrent },
+            query: { await self.ble.query(timeout: 4) }
+        )
 
         guard workScope.isCurrent else { return }
-        guard let state = st, state.hasPendingSettle, !state.mac.isEmpty,
+        guard let state = st, !state.mac.isEmpty,
               state.mac.caseInsensitiveCompare(order.device.connectMac) == .orderedSame else {
-            AppLog.shared.w("结算重连后未确认目标设备及待结算状态，保留待对账")
+            AppLog.shared.w("结算重连后未确认目标设备状态，保留待对账")
             finishWithAmount(nil, order: pending, automatic: autoClosed)
+            return
+        }
+        if state.isIdle {
+            AppLog.shared.i("结算重连后设备已空闲，无需采集写回")
+            finishWithAmount(nil, order: pending, automatic: autoClosed)
+            return
+        }
+        guard state.hasPendingSettle else {
+            AppLog.shared.w("结算重连后设备状态未进入待结算（state=\(state.state)），保留待对账")
+            finishWithAmount(nil, order: pending, automatic: autoClosed)
+            toast = "阀门已关闭，但设备记录未结清，请靠近后重试"
             return
         }
 
@@ -1236,9 +1258,12 @@ final class ShowerFlow: ObservableObject {
             PendingSettlementStore.clear(pending)
         }
         finishWithAmount(result.amount, order: pending, automatic: autoClosed)
-        if !result.uploadAccepted {
+        if result.uploadAccepted && !result.recordCleared {
+            toast = "账单已结清，但设备清理未确认，请靠近设备再点一次"
+        } else if !result.uploadAccepted {
             // ⚠️ 蓝牙通道没有服务端兜底：不上报的话这一单会一直挂在预扣状态
             await reportFail(order)
+            toast = "阀门已关闭，但设备记录未结清，请靠近后重试"
         }
     }
 

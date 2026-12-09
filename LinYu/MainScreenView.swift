@@ -148,7 +148,7 @@ struct MainScreenView: View {
             .clipped()
             .refreshable {
                 await refreshAll()
-                if flow.restoredOrders.isEmpty { scanner.start() }
+                if flow.activeOrder == nil { scanner.start() }
             }
         }
         .fullScreenCover(isPresented: $showQr) {
@@ -165,11 +165,10 @@ struct MainScreenView: View {
             // ⚠️ 首次进页面才拉账单；之后切回来直接复用容器里的缓存
             await store.loadIfNeeded()
             guard !Task.isCancelled else { return }
-            // ⚠️ 只在**还没有扫到设备**时才启动扫描。
-            // 之前每次切回首页都重新 start()，而 start() 会清空列表，
-            // 于是设备先闪回广播名（KLCXKJ-Water）再变回房间名。
-            // Android 那边是下拉刷新才重新扫描。
-            if scanner.devices.isEmpty && flow.restoredOrders.isEmpty { scanner.start() }
+            // ⚠️ 只在还没有扫到水表且当前不在用水时自动启动扫描。
+            // 不能只看 scanner.devices.isEmpty（否则附近有耳机/手表就会一直跳过），
+            // 这样切回首页既不会把已扫到的水表清空闪回，也能在漏扫时自动补扫。
+            if !scanner.hasWaterMeters && flow.activeOrder == nil { scanner.start() }
             for device in scanner.devices {
                 if let sn = device.parsedSnCode { await resolveDevice(sn) }
             }
