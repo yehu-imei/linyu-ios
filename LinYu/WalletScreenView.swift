@@ -239,7 +239,7 @@ struct WalletScreenView: View {
             showRechargeDialog = true
         } label: {
             HStack(spacing: 3) {
-                Text("充值").font(.system(size: 13, weight: .semibold))
+                Text("小程序充值").font(.system(size: 13, weight: .semibold))
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
             }
             .foregroundStyle(colors.accent)
@@ -362,9 +362,7 @@ struct WalletScreenView: View {
                         )
                     }
                 }
-            } actions: {
-                DialogTextButton(title: "取消", color: colors.accent) { showRechargeDialog = false }
-            }
+            } actions: {}
         }
     }
 

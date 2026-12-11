@@ -74,11 +74,13 @@ struct AlertCard<Content: View, Actions: View>: View {
             content
                 .padding(.top, contentSpacing)
 
-            HStack(spacing: 4) {
-                Spacer(minLength: 0)
-                actions
+            if Actions.self != EmptyView.self {
+                HStack(spacing: 4) {
+                    Spacer(minLength: 0)
+                    actions
+                }
+                .padding(.top, actionSpacing)
             }
-            .padding(.top, actionSpacing)
         }
         .padding(cardPadding)
         .frame(maxWidth: maxWidth)

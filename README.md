@@ -8,7 +8,7 @@
 
 趣智校园第三方 iOS 客户端，用于控制校园热水器、查看消费账单。以简洁的界面提供设备操作、消费统计与个性化设置
 
-**⬇️ [下载 linyu-v3.2.0.ipa](https://github.com/yehu-imei/linyu-ios/releases/tag/v3.2.0)** · [Gitee 镜像](https://gitee.com/yehu-imei/linyu-ios/releases) · [安装教程](https://github.com/yehu-imei/Guides/blob/main/Tutorial/.ipa%E7%9A%84%E5%AE%89%E8%A3%85.md)
+**⬇️ [下载 linyu-v3.2.1.ipa](https://github.com/yehu-imei/linyu-ios/releases/tag/v3.2.1)** · [Gitee 镜像](https://gitee.com/yehu-imei/linyu-ios/releases) · [安装教程](https://github.com/yehu-imei/Guides/blob/main/Tutorial/.ipa%E7%9A%84%E5%AE%89%E8%A3%85.md)
 
 > 支持 iOS 16 及以上，桌面小组件需 iOS 17 及以上，控制中心开关需 iOS 18 及以上。IPA 需要自行签名安装
 > Android 版本请前往 [淋浴主仓库](https://github.com/yehu-imei/linyu)
@@ -27,7 +27,7 @@
 ### 💰 钱包与账单
 
 - **余额与明细**：在一卡通与趣智校园余额间切换，查看账单详情、未支付账单和关联项目的饮水消费
-- **支付宝入口**：在趣智校园余额卡片打开官方小程序，充值资格由小程序按学校和账户处理
+- **小程序充值**：在趣智校园余额卡片点击「小程序充值」选择微信或支付宝官方小程序，充值资格由小程序按学校和账户处理
 - **消费趋势**：近七天与本月统计，支持柱形图、折线图切换
 - **上次消费**：展示对应设备最近一次消费，方便核对用水支出
 
