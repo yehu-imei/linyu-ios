@@ -44,12 +44,17 @@ enum CloudShower {
             let using = try await queryUsing(snCode: snCode, project: project)
             guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
             if using.deviceInUse == true {
-                guard let orderNo = using.ownedOrderNo(snCode: snCode) else { return .inUseByOthers }
+                guard let orderNo = using.ownedOrderNo(snCode: snCode) else {
+                    if !allowNewOrder { ActiveOrderStore.remove(snCode) }
+                    return .inUseByOthers
+                }
                 guard !ActiveOrderStore.wasFinished(snCode: snCode, orderNo: orderNo) else {
+                    if !allowNewOrder { ActiveOrderStore.remove(snCode) }
                     return .failed("设备已关闭，请稍后重试")
                 }
                 if let expectedOrderNo, !expectedOrderNo.isEmpty, expectedOrderNo != orderNo {
-                    return .failed("订单状态已变化，请刷新")
+                    if !allowNewOrder { ActiveOrderStore.remove(snCode) }
+                    return .failed("原订单已变化，请核对设备")
                 }
                 let pre = using.data?.preDeductMoney?.value
                 AppLog.shared.i("设备 \(snCode) 已有进行中订单 \(orderNo)，恢复")
@@ -63,9 +68,12 @@ enum CloudShower {
             return .failed(LoginFeedback.message(error, fallback: "查询设备状态失败，请重试"))
         }
 
-        // 恢复/通知不是开新阀的授权：查询失败或已无订单时不能申请费率。
+        // 恢复/通知不是开新阀的授权：确认设备已空闲时清掉本地残留记录，防止死锁。
         guard SessionWork.isCurrent(generation) else { return .failed("登录状态已变化") }
-        guard allowNewOrder else { return .failed("未能确认原订单仍在使用，请刷新设备状态") }
+        guard allowNewOrder else {
+            ActiveOrderStore.remove(snCode)
+            return .failed("原订单已结束，请重新开启")
+        }
 
         // ② 下发开阀
         let rateResp: APIResponse<DownRateData>

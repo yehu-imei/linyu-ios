@@ -54,11 +54,19 @@ enum DeviceControlRegression {
         gate.finish(second!)
 
         ApiClient.postPaths = []
+        ActiveOrderStore.upsert(ActiveOrderRecord(snCode: "A", orderNo: "order-a", deviceName: "A",
+                                                  deviceMac: "A", deviceEmoji: "🚿", preDeduct: 5))
         _ = await CloudShower.open(snCode: "A", allowNewOrder: false)
         check(ApiClient.postPaths == ["/order/tcpDevice/query/rateOrder/using"], "恢复空闲设备只查询，不申请新费率")
+        check(ActiveOrderStore.find("A") == nil, "恢复确认设备已空闲后清理本地僵尸订单，避免反复报错死锁")
+
         ApiClient.postPaths = []; ApiClient.failPost = true
+        ActiveOrderStore.upsert(ActiveOrderRecord(snCode: "A", orderNo: "order-a", deviceName: "A",
+                                                  deviceMac: "A", deviceEmoji: "🚿", preDeduct: 5))
         _ = await CloudShower.open(snCode: "A", allowNewOrder: false)
         check(ApiClient.postPaths == ["/order/tcpDevice/query/rateOrder/using"], "恢复查询断网不会转成开阀")
+        check(ActiveOrderStore.find("A") != nil, "网络异常未确认设备空闲时不误删本地活跃订单")
+        ActiveOrderStore.remove("A")
         ApiClient.failPost = false
         ApiClient.postResponse = #"{"success":false,"errorCode":307,"data":{"orderNo":"old-order","isOwner":true}}"#
         if case let .resumed(orderNo, _) = await CloudShower.open(snCode: "A", allowNewOrder: false) {

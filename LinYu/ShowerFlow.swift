@@ -486,9 +486,16 @@ final class ShowerFlow: ObservableObject {
             startTimer()
 
         case .inUseByOthers:
-            openingOccupied = true
             mqtt.disconnect()
-            errorMessage = "该设备正在被他人使用"
+            if !allowNewOrder && ActiveOrderStore.find(sn) == nil {
+                restoredOrders = ActiveOrderStore.all()
+                deviceOwner[sn] = false
+                settlementRevision += 1
+                toast = "原订单已结束，设备当前被他人使用"
+            } else {
+                openingOccupied = true
+                errorMessage = "该设备正在被他人使用"
+            }
 
         case .deviceOffline:
             // 只有站在设备旁的人知道这台是不是蓝牙表 —— 必须问
@@ -504,8 +511,15 @@ final class ShowerFlow: ObservableObject {
 
         case let .failed(msg):
             mqtt.disconnect()
-            errorKind = .other
-            errorMessage = msg
+            if !allowNewOrder && ActiveOrderStore.find(sn) == nil {
+                restoredOrders = ActiveOrderStore.all()
+                deviceOwner.removeValue(forKey: sn)
+                settlementRevision += 1
+                toast = msg
+            } else {
+                errorKind = .other
+                errorMessage = msg
+            }
         }
     }
 
@@ -694,7 +708,12 @@ final class ShowerFlow: ObservableObject {
                             ?? (ownedOrderNo == expected)
                         guard confirmed else {
                             ble.disconnect()
-                            errorMessage = "无法确认设备仍是原订单，请在官方 App 核对"
+                            if !allowNewOrder {
+                                markFinished(sn)
+                                toast = "原订单已被替换，请核对设备"
+                            } else {
+                                errorMessage = "无法确认设备仍是原订单，请在官方 App 核对"
+                            }
                             return
                         }
                     } else if candidate != nil {

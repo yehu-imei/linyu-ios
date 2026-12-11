@@ -22,6 +22,7 @@ struct WalletScreenView: View {
     /// 待确认的代扣账单。这是动钱的操作，不弹确认框直接扣太莽了
     @State private var pendingDeduct: BillDTO?
     @State private var showEditDialog = false
+    @State private var showRechargeDialog = false
     @State private var editValue = ""
     @State private var editAccount: ProjectAuthContext?
     @State private var trendEnabled = Prefs.trendEnabled
@@ -154,6 +155,9 @@ struct WalletScreenView: View {
             if showEditDialog {
                 manualBalanceDialog
             }
+            if showRechargeDialog {
+                rechargeDialog
+            }
             if let bill = pendingDeduct {
                 DeductConfirmDialogView(
                     amount: bill.yuan,
@@ -195,7 +199,7 @@ struct WalletScreenView: View {
                 // 拿到真实余额后「手动填写」就藏起来：估算值会被真实值覆盖，
                 // 摆在那儿只会让人以为填了能改数字
                 if showWalletBalance {
-                    alipayRechargeButton
+                    rechargeButton
                 } else if canEstimate {
                     Button {
                         guard let account = try? ProjectAuthRepository.defaultContext() else { return }
@@ -230,16 +234,12 @@ struct WalletScreenView: View {
         .linyuCard(colors)
     }
 
-    private var alipayRechargeButton: some View {
+    private var rechargeButton: some View {
         Button {
-            guard let url = URL(string: "alipays://platformapi/startapp?appId=2018090661238647&page=pages%2Frecharge%2Frecharge") else { return }
-            openURL(url) { accepted in
-                guard !accepted else { return }
-                flow.toast = "无法打开小程序，请在支付宝搜索「趣智校园」"
-            }
+            showRechargeDialog = true
         } label: {
             HStack(spacing: 3) {
-                Text("支付宝充值").font(.system(size: 13, weight: .semibold))
+                Text("充值").font(.system(size: 13, weight: .semibold))
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
             }
             .foregroundStyle(colors.accent)
@@ -248,6 +248,15 @@ struct WalletScreenView: View {
             .background(colors.accent.opacity(0.10), in: Capsule())
         }
         .buttonStyle(InstantButtonStyle())
+    }
+
+    private func openRechargeMiniProgram(url: String, fallbackToast: String) {
+        showRechargeDialog = false
+        guard let target = URL(string: url) else { return }
+        openURL(target) { accepted in
+            guard !accepted else { return }
+            flow.toast = fallbackToast
+        }
     }
 
     // MARK: - 账单卡片
@@ -325,6 +334,66 @@ struct WalletScreenView: View {
                 DialogFilledButton(title: "确定", color: colors.accent) { detailBill = nil }
             }
         }
+    }
+
+    private var rechargeDialog: some View {
+        DialogScrim(onTapOutside: { showRechargeDialog = false }) {
+            AlertCard(title: "选择充值方式", titleAlign: .leading) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("请选择充值渠道（跳转官方小程序）")
+                        .font(.system(size: 13))
+                        .foregroundStyle(colors.textSecondary)
+                    rechargeOptionCard(
+                        title: "微信小程序充值",
+                        subtitle: "跳转「趣智校园」微信小程序首页"
+                    ) {
+                        openRechargeMiniProgram(
+                            url: "weixin://dl/business/?appid=wx2ded7c2a06ef15ea&path=pages/index/index",
+                            fallbackToast: "无法打开小程序，请在微信搜索「趣智校园」"
+                        )
+                    }
+                    rechargeOptionCard(
+                        title: "支付宝小程序充值",
+                        subtitle: "跳转「趣智校园」支付宝小程序"
+                    ) {
+                        openRechargeMiniProgram(
+                            url: "alipays://platformapi/startapp?appId=2018090661238647&page=pages%2Frecharge%2Frecharge",
+                            fallbackToast: "无法打开小程序，请在支付宝搜索「趣智校园」"
+                        )
+                    }
+                }
+            } actions: {
+                DialogTextButton(title: "取消", color: colors.accent) { showRechargeDialog = false }
+            }
+        }
+    }
+
+    private func rechargeOptionCard(title: String, subtitle: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(colors.textPrimary)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(colors.textSecondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(colors.textSecondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(colors.surfaceVariant.opacity(0.7), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(colors.border, lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(InstantButtonStyle())
     }
 
     private var manualBalanceDialog: some View {
